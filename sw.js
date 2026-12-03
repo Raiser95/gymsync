@@ -1,5 +1,5 @@
-const CACHE = 'gymsync-v3';
-const ASSETS = ['./', './index.html', './app.js', './workouts.js', './manifest.json', './icon-192.png', './icon-512.png'];
+const CACHE = 'gymsync-v4';
+const ASSETS = ['./', './index.html', './app.js', './workouts.js', './report.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -26,4 +26,9 @@ self.addEventListener('fetch', e => {
     // CDNs (Tailwind/Chart.js): cache primeiro
     e.respondWith(caches.match(req).then(c => c || fetch(req).then(store)));
   }
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => cs.length ? cs[0].focus() : self.clients.openWindow('./')));
 });

@@ -25,12 +25,33 @@
 </head>
 <body class="min-h-screen font-sans select-none">
 
-<header class="sticky top-0 z-30 bg-black border-b border-zinc-800 px-4 py-3 flex items-center justify-between">
-  <div>
-    <h1 class="text-xl font-extrabold tracking-tight text-lime-400">GymSync</h1>
-    <p id="syncStatus" class="text-xs text-zinc-400">Offline</p>
+<header class="sticky top-0 z-30 bg-black border-b border-zinc-800 px-4 py-3">
+  <div class="flex items-center justify-between">
+    <div>
+      <h1 class="text-xl font-extrabold tracking-tight text-lime-400">GymSync</h1>
+      <p id="syncStatus" class="text-xs text-zinc-400">Offline</p>
+    </div>
+    <div id="timer" class="text-3xl font-mono font-bold text-white tabular-nums">00:00:00</div>
   </div>
-  <div id="timer" class="text-3xl font-mono font-bold text-white tabular-nums">00:00:00</div>
+  <!-- HUD de sessão ativa -->
+  <div id="hud" class="hidden mt-2">
+    <div class="flex items-center gap-2">
+      <span id="hudTime" class="text-2xl font-mono font-extrabold tabular-nums text-lime-400">00:00</span>
+      <button id="hudEx" class="btn flex-1 min-w-0 text-left bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-1.5" aria-label="Ir para o exercício atual">
+        <span id="hudExName" class="block text-sm font-bold truncate"></span>
+        <span id="hudExSets" class="block text-xs text-zinc-400"></span>
+      </button>
+      <button id="hudWake" class="btn shrink-0 w-10 h-10 rounded-lg bg-zinc-900 border border-zinc-600 text-lg" aria-label="Manter tela ligada">☀️</button>
+    </div>
+    <div id="restBar" class="hidden mt-2">
+      <div class="flex items-center gap-2 bg-zinc-900 border border-lime-400/60 rounded-lg px-3 py-1.5">
+        <span class="text-xs font-bold uppercase text-zinc-400">Descanso</span>
+        <span id="restTime" class="flex-1 text-xl font-mono font-extrabold tabular-nums text-lime-400">00:00</span>
+        <button id="rest15" class="btn px-3 py-1.5 rounded-lg bg-zinc-800 border border-zinc-600 text-sm font-bold">+15s</button>
+        <button id="restSkip" class="btn px-3 py-1.5 rounded-lg bg-zinc-800 border border-zinc-600 text-sm font-bold">Pular</button>
+      </div>
+    </div>
+  </div>
 </header>
 
 <main class="px-3 pt-3 pb-32 max-w-xl mx-auto">
@@ -75,6 +96,16 @@
     <label class="block text-sm text-zinc-400">Gist ID (vazio = criar novo ao sincronizar)
       <input id="gistId" type="text" autocomplete="off" class="mt-1 w-full bg-zinc-900 border border-zinc-700 rounded-xl p-3 text-white" placeholder="id do gist">
     </label>
+    <h2 class="text-lg font-bold pt-2">Treino e alertas</h2>
+    <label class="block text-sm text-zinc-400">Peso Corporal (kg) — padrão 75
+      <input id="bodyWeight" type="number" inputmode="decimal" step="0.1" min="20" max="300" placeholder="75" class="mt-1 w-full bg-zinc-900 border border-zinc-700 rounded-xl p-3 text-white">
+    </label>
+    <p class="text-xs text-zinc-500">Usado na estimativa de calorias do relatório. Sincronizado no Gist.</p>
+    <label class="flex items-center justify-between gap-3 bg-zinc-900 border border-zinc-700 rounded-xl p-3">
+      <span class="text-sm font-semibold">Notificações de treino e descanso</span>
+      <input id="notifyToggle" type="checkbox" class="w-6 h-6 accent-lime-400 shrink-0">
+    </label>
+    <p id="notifyMsg" class="text-xs text-zinc-400"></p>
     <button id="saveSettings" class="btn w-full py-3 rounded-xl font-bold bg-zinc-800 border border-zinc-600">Salvar ajustes</button>
     <button id="syncNow" class="btn w-full py-3 rounded-xl font-bold bg-lime-400 text-black">Sincronizar agora</button>
     <p id="syncMsg" class="text-sm text-zinc-300"></p>
@@ -90,16 +121,6 @@
   <button data-tab="ajustes" class="navbtn py-4 font-bold text-sm">⚙️ Ajustes</button>
 </nav>
 
-<!-- TIMER DE DESCANSO (discreto, não bloqueia a tela) -->
-<div id="restBar" class="fixed inset-x-0 z-40 hidden px-3 pointer-events-none" style="bottom:calc(58px + env(safe-area-inset-bottom))">
-  <div class="pointer-events-auto max-w-xl mx-auto flex items-center gap-2 bg-zinc-900/95 border border-lime-400/60 rounded-xl px-3 py-2 shadow-lg">
-    <span class="text-xs font-bold uppercase text-zinc-400">Descanso</span>
-    <span id="restTime" class="flex-1 text-2xl font-mono font-extrabold tabular-nums text-lime-400">00:00</span>
-    <button id="rest15" class="btn px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-600 text-sm font-bold">+15s</button>
-    <button id="restSkip" class="btn px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-600 text-sm font-bold">Pular</button>
-  </div>
-</div>
-
 <!-- MODAL -->
 <div id="modal" class="fixed inset-0 z-50 hidden bg-black/80 items-end sm:items-center justify-center">
   <div id="modalBox" class="w-full max-w-md bg-zinc-950 border border-zinc-700 rounded-t-2xl sm:rounded-2xl p-5 max-h-[88vh] overflow-y-auto"></div>
@@ -107,5 +128,6 @@
 
 <script src="workouts.js"></script>
 <script src="app.js"></script>
+<script src="report.js"></script>
 </body>
 </html>

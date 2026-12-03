@@ -75,6 +75,7 @@ function renderRest() {
     t.classList.remove('animate-pulse');
   } else if (!restDone) {
     restDone = true; restHideAt = Date.now() + 6000;
+    if (session) notifyUser('Descanso finalizado', 'Próximo: ' + session.exercises[currentExIdx()].name, 'gs-rest');
     t.textContent = 'Pronto!'; t.classList.add('animate-pulse');
     if (navigator.vibrate) navigator.vibrate([200, 100, 200]); // sem áudio: não interrompe a música
   } else if (Date.now() > restHideAt) stopRest();
@@ -121,7 +122,7 @@ function showTab(t) {
     b.classList.toggle('text-zinc-400', !on);
   });
   if (t === 'progresso') renderProgress();
-  if (t === 'ajustes') { $('token').value = state.settings.token; $('gistId').value = state.settings.gistId; }
+  if (t === 'ajustes') fillSettingsForm();
 }
 document.querySelectorAll('.navbtn').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 
@@ -150,7 +151,7 @@ function renderTreino() {
     const badge = last ? `Último: ${fmtNum(last.w)}kg x ${last.r} reps` : 'Sem registro';
     const swapped = active && base && base.name !== e.name;
     const sets = active ? e.sets : makeSets(e.name, e.target);
-    return `<div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-3">
+    return `<div id="ex-card-${ei}" class="scroll-mt-40 bg-zinc-900 border border-zinc-800 rounded-2xl p-3">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0">
           <div class="flex items-start gap-2">
@@ -172,6 +173,7 @@ function renderTreino() {
   $('sessionBtn').className = 'btn w-full py-4 rounded-xl text-lg font-extrabold ' + (active ? 'bg-red-500 text-white' : 'bg-lime-400 text-black');
   $('sessionBtn').disabled = !!session && !active;
   $('cancelBtn').classList.toggle('hidden', !session);
+  hud();
 }
 
 function setRow(ei, si, s, active) {
@@ -193,6 +195,7 @@ $('exercises').addEventListener('click', e => {
   if (!session) return;
   if (b.dataset.swap !== undefined) return openSwap(+b.dataset.swap);
   if (b.dataset.step) {
+    session.lastIdx = +b.dataset.e;
     const s = session.exercises[+b.dataset.e].sets[+b.dataset.s];
     const k = b.dataset.step, dir = +b.dataset.dir;
     s[k] = Math.max(0, +((s[k] || 0) + dir * (k === 'w' ? 2.5 : 1)).toFixed(2));
@@ -203,6 +206,7 @@ $('exercises').addEventListener('change', e => {
   const t = e.target; if (!session) return;
   const s = session.exercises[+t.dataset.e]?.sets[+t.dataset.s]; if (!s) return;
   if (t.dataset.in) s[t.dataset.in] = Math.max(0, parseFloat(String(t.value).replace(',', '.')) || 0);
+  session.lastIdx = +t.dataset.e;
   if (t.dataset.done) {
     s.done = t.checked;
     if (s.done) { // inicia o descanso, exceto se foi a última série da sessão
@@ -244,7 +248,7 @@ $('cancelBtn').onclick = () => {
   openModal(`<h3 class="text-xl font-bold mb-2">Cancelar sessão?</h3><p class="text-zinc-400 mb-4">Os dados desta sessão serão descartados.</p>
   <div class="grid grid-cols-2 gap-2"><button class="btn py-3 rounded-xl bg-zinc-800 font-bold" onclick="closeModal()">Voltar</button>
   <button class="btn py-3 rounded-xl bg-red-500 font-bold" id="yesCancel">Descartar</button></div>`);
-  $('yesCancel').onclick = () => { session = null; saveSession(); closeModal(); renderTreino(); tick(); };
+  $('yesCancel').onclick = () => { session = null; saveSession(); releaseWake(); closeModal(); renderTreino(); tick(); };
 };
 
 function startSession() {
@@ -253,7 +257,9 @@ function startSession() {
     day: currentDay, start: Date.now(),
     exercises: day.exercises.map(e => ({ baseId: e.id, name: e.name, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, sets: makeSets(e.name, e.sets) }))
   };
+  wakeWanted = true; requestWake();
   saveSession(); renderTreino(); tick();
+  notifyUser('Treino ' + session.day + ' iniciado', 'Primeiro exercício: ' + session.exercises[0].name, 'gs-start');
 }
 
 /* ---------- Substituição ---------- */
@@ -299,42 +305,113 @@ function confirmFinish() {
 
 function finishSession() {
   const end = Date.now();
+  const totalSets = session.exercises.reduce((n, e) => n + e.sets.length, 0);
   const exercises = session.exercises
     .map(e => ({ name: e.name, sets: e.sets.filter(s => s.done).map(s => ({ w: s.w, r: s.r })) }))
     .filter(e => e.sets.length);
-  // recordes: compara com histórico anterior (somente se já existia registro)
-  const prs = [];
-  exercises.forEach(e => {
-    const prev = state.history.flatMap(h => h.exercises.filter(x => x.name === e.name));
-    if (!prev.length) return;
-    const prevMax = Math.max(0, ...prev.flatMap(x => x.sets.map(s => s.w)));
-    const curMax = Math.max(...e.sets.map(s => s.w));
-    if (curMax > prevMax) prs.push({ name: e.name, w: curMax });
-  });
   const volume = exercises.reduce((v, e) => v + e.sets.reduce((a, s) => a + s.w * s.r, 0), 0);
   const entry = { id: uid(), day: session.day, title: state.routine[session.day].title, start: session.start, end, duration: end - session.start, volume, exercises };
+  const prevHistory = state.history.slice(); // histórico ANTES desta sessão (base de PRs e comparativo)
   if (exercises.length) { state.history.push(entry); histAsc(); save(); }
-  session = null; saveSession();
+  session = null; saveSession(); stopRest(); releaseWake();
   renderTreino(); tick();
 
-  openModal(`<h3 class="text-2xl font-extrabold text-lime-400 mb-3">Treino finalizado! 💪</h3>
-    <div class="grid grid-cols-2 gap-3 mb-3">
-      <div class="bg-zinc-900 rounded-xl p-3"><p class="text-xs text-zinc-400 font-bold uppercase">Tempo total</p><p class="text-2xl font-extrabold font-mono">${fmtDur(entry.duration)}</p></div>
-      <div class="bg-zinc-900 rounded-xl p-3"><p class="text-xs text-zinc-400 font-bold uppercase">Volume total</p><p class="text-2xl font-extrabold">${fmtNum(volume)} kg</p></div>
-    </div>
-    <p class="font-bold mb-1">🏆 Recordes batidos: ${prs.length}</p>
-    <ul class="text-sm text-amber-300 mb-3 space-y-1">${prs.map(p => `<li>${esc(p.name)} — ${fmtNum(p.w)} kg</li>`).join('') || '<li class="text-zinc-500">Nenhum desta vez.</li>'}</ul>
-    <p id="finishSync" class="text-sm text-zinc-400 mb-3">${exercises.length ? '' : 'Nenhuma série concluída; nada foi salvo.'}</p>
-    <button class="btn w-full py-3 rounded-xl bg-lime-400 text-black font-extrabold" onclick="closeModal()">Fechar</button>`);
-  if (exercises.length && state.settings.token) {
+  if (!exercises.length) {
+    return openModal(`<h3 class="text-xl font-bold mb-2">Sessão encerrada</h3>
+      <p class="text-zinc-400 mb-4">Nenhuma série concluída; nada foi salvo.</p>
+      <button class="btn w-full py-3 rounded-xl bg-lime-400 text-black font-extrabold" onclick="closeModal()">Fechar</button>`);
+  }
+  renderReportModal(buildReport(entry, prevHistory, totalSets));
+  if (state.settings.token) {
     $('finishSync').textContent = '☁️ Sincronizando...';
     sync().then(m => { const el = $('finishSync'); if (el) el.textContent = m; });
-  } else if (exercises.length) $('finishSync').textContent = 'Sync desativado (configure o token em Ajustes).';
+  } else $('finishSync').textContent = 'Sync desativado (configure o token em Ajustes).';
 }
 
-/* ================= TIMER ================= */
-function tick() { $('timer').textContent = session ? fmtDur(Date.now() - session.start) : '00:00:00'; $('timer').classList.toggle('text-lime-400', !!session); }
+/* ================= TIMER + HUD ================= */
+const pad2 = n => String(n).padStart(2, '0');
+const fmtShort = ms => { // MM:SS (H:MM:SS após 1h)
+  const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600);
+  return (h ? h + ':' : '') + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60);
+};
+function tick() {
+  $('timer').textContent = session ? fmtDur(Date.now() - session.start) : '00:00:00';
+  $('timer').classList.toggle('text-lime-400', !!session);
+  hud();
+}
 setInterval(tick, 1000);
+
+/** Exercício atual: 1º com séries pendentes; se tudo feito, o último em que houve interação. */
+function currentExIdx() {
+  const i = session.exercises.findIndex(e => e.sets.some(s => !s.done));
+  if (i >= 0) return i;
+  return Math.min(session.lastIdx ?? session.exercises.length - 1, session.exercises.length - 1);
+}
+function hud() {
+  const on = !!session;
+  $('hud').classList.toggle('hidden', !on);
+  $('timer').classList.toggle('hidden', on); // o cronômetro passa a viver no HUD
+  if (!on) return;
+  $('hudTime').textContent = fmtShort(Date.now() - session.start);
+  const i = currentExIdx(), e = session.exercises[i];
+  const done = e.sets.filter(s => s.done).length;
+  $('hudExName').textContent = e.name;
+  $('hudExSets').textContent = `Exercício ${i + 1}/${session.exercises.length} · ${done}/${e.sets.length} séries`;
+  updateWakeUI();
+}
+$('hudEx').onclick = () => {
+  if (!session) return;
+  showTab('treino');
+  const card = $('ex-card-' + currentExIdx());
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
+
+/* ================= WAKE LOCK ================= */
+const wakeSupported = 'wakeLock' in navigator;
+let wakeLock = null, wakeWanted = true;
+async function requestWake() {
+  if (session && wakeWanted && wakeSupported && !wakeLock && document.visibilityState === 'visible') {
+    try {
+      const l = await navigator.wakeLock.request('screen');
+      wakeLock = l; l.addEventListener('release', () => { if (wakeLock === l) wakeLock = null; updateWakeUI(); });
+    } catch (e) { wakeLock = null; } // sem suporte/permissão/bateria baixa: falha silenciosa
+  }
+  updateWakeUI();
+}
+function releaseWake() {
+  const l = wakeLock; wakeLock = null;
+  if (l) l.release().catch(() => { });
+  updateWakeUI();
+}
+function updateWakeUI() {
+  const b = $('hudWake'); if (!b) return;
+  const active = !!wakeLock;
+  b.textContent = active ? '☀️' : '🌙';
+  b.title = !wakeSupported ? 'Manter tela ligada: não suportado neste navegador'
+    : (active ? 'Tela ligada (toque para desligar)' : 'Tela pode apagar (toque para manter ligada)');
+  b.setAttribute('aria-pressed', String(active));
+  b.classList.toggle('border-lime-400', active); b.classList.toggle('border-zinc-600', !active);
+  b.classList.toggle('opacity-40', !wakeSupported);
+}
+$('hudWake').onclick = () => {
+  if (!wakeSupported || !session) return;
+  wakeWanted = !wakeWanted;
+  wakeWanted ? requestWake() : releaseWake();
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (session) requestWake(); // o sistema libera o lock ao sair do app; reativa ao voltar
+  renderRest(); tick();
+});
+
+/* ================= NOTIFICAÇÕES ================= */
+function notifyUser(title, body, tag) {
+  if (!state.settings.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = { body, tag, silent: true, icon: 'icon-192.png', badge: 'icon-192.png' };
+  const fallback = () => { try { new Notification(title, opts); } catch (e) { } };
+  if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(r => r ? r.showNotification(title, opts) : fallback()).catch(fallback);
+  else fallback();
+}
 
 /* ================= MODAL ================= */
 function openModal(html) { $('modalBox').innerHTML = html; $('modal').classList.remove('hidden'); $('modal').classList.add('flex'); }
@@ -393,6 +470,11 @@ function mergeData(remote) {
   const ids = new Set(state.history.map(h => h.id));
   (remote.history || []).forEach(h => { if (!ids.has(h.id)) state.history.push(h); });
   histAsc();
+  // peso corporal: vence o valor mais recente (bodyWeightAt)
+  if ((remote.bodyWeightAt || 0) > (state.settings.bodyWeightAt || 0)) {
+    if (remote.bodyWeight > 0) state.settings.bodyWeight = remote.bodyWeight; else delete state.settings.bodyWeight;
+    state.settings.bodyWeightAt = remote.bodyWeightAt;
+  }
   // só adota a rotina remota se for tão nova quanto a ficha local (evita reverter a ficha atualizada)
   if ((remote.routineVersion || 1) >= (state.routineVersion || 1) && (remote.updatedAt || 0) > (state.updatedAt || 0) && remote.routine) {
     state.routine = remote.routine; state.routineVersion = remote.routineVersion || 1;
@@ -425,7 +507,7 @@ async function sync() {
       }
     }
     save(false);
-    const body = { history: state.history, routine: state.routine, routineVersion: state.routineVersion, updatedAt: state.updatedAt };
+    const body = { history: state.history, routine: state.routine, routineVersion: state.routineVersion, updatedAt: state.updatedAt, bodyWeight: state.settings.bodyWeight || null, bodyWeightAt: state.settings.bodyWeightAt || 0 };
     const files = { [GIST_FILE]: { content: JSON.stringify(body) } };
     if (state.settings.gistId) await gh('/gists/' + state.settings.gistId, { method: 'PATCH', body: JSON.stringify({ files }) });
     else {
@@ -433,7 +515,7 @@ async function sync() {
       state.settings.gistId = g.id; save(false); $('gistId').value = g.id;
     }
     const t = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    setStatus('Sincronizado ' + t);
+    setStatus('Sincronizado ' + t); if ($('bodyWeight')) $('bodyWeight').value = state.settings.bodyWeight || '';
     renderTreino(); if (currentTab === 'progresso') renderProgress();
     return '✅ Sincronizado às ' + t;
   } catch (e) {
@@ -442,17 +524,37 @@ async function sync() {
   } finally { syncing = false; }
 }
 
-$('saveSettings').onclick = () => {
+function fillSettingsForm() {
+  $('token').value = state.settings.token || ''; $('gistId').value = state.settings.gistId || '';
+  $('bodyWeight').value = state.settings.bodyWeight || '';
+  $('notifyToggle').checked = !!state.settings.notify && 'Notification' in window && Notification.permission === 'granted';
+}
+function readSettingsForm() {
   state.settings.token = $('token').value.trim();
   state.settings.gistId = $('gistId').value.trim();
-  save(false); $('syncMsg').textContent = 'Ajustes salvos.';
-};
-$('syncNow').onclick = async () => {
-  state.settings.token = $('token').value.trim();
-  state.settings.gistId = $('gistId').value.trim();
+  const raw = $('bodyWeight').value.trim(), bw = parseFloat(raw.replace(',', '.'));
+  if (bw > 0 && bw < 500) {
+    if (bw !== state.settings.bodyWeight) { state.settings.bodyWeight = bw; state.settings.bodyWeightAt = Date.now(); }
+  } else if (!raw && state.settings.bodyWeight) { delete state.settings.bodyWeight; state.settings.bodyWeightAt = Date.now(); } // volta ao padrão (75 kg)
   save(false);
+}
+$('saveSettings').onclick = () => { readSettingsForm(); $('syncMsg').textContent = 'Ajustes salvos.'; };
+$('syncNow').onclick = async () => {
+  readSettingsForm();
   $('syncMsg').textContent = 'Sincronizando...';
   $('syncMsg').textContent = await sync();
+};
+$('notifyToggle').onchange = async () => {
+  const cb = $('notifyToggle'), msg = $('notifyMsg');
+  if (!cb.checked) { state.settings.notify = false; save(false); msg.textContent = 'Notificações desativadas.'; return; }
+  if (!('Notification' in window)) {
+    cb.checked = false; state.settings.notify = false; save(false);
+    msg.textContent = 'Notificações não suportadas aqui. No iPhone, instale o app na Tela de Início (iOS 16.4+).'; return;
+  }
+  let perm = Notification.permission;
+  if (perm === 'default') { try { perm = await Notification.requestPermission(); } catch (e) { perm = 'denied'; } }
+  state.settings.notify = perm === 'granted'; cb.checked = state.settings.notify; save(false);
+  msg.textContent = state.settings.notify ? 'Notificações ativadas.' : 'Permissão negada. Libere nas configurações do navegador/sistema.';
 };
 $('exportBtn').onclick = () => {
   const a = document.createElement('a');
@@ -466,4 +568,5 @@ window.addEventListener('offline', () => setStatus('Offline'));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
 setStatus(navigator.onLine ? 'Online' : 'Offline');
 renderTreino(); tick(); showTab('treino');
+if (session) requestWake();
 if (state.settings.token && state.settings.gistId && !session) sync(); // puxa dados ao abrir
