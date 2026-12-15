@@ -39,6 +39,15 @@ function saveSession() {
 let currentDay = session ? session.day : 'A';
 let currentTab = 'treino';
 
+/* ================= PLANO SEMANAL (3 ou 4 dias) ================= */
+const planDays = () => state.settings.daysPerWeek === 4 ? 4 : 3;           // padrão: 3 dias (A, B, C)
+const exActive = e => !e.modes || e.modes.includes(String(planDays()));
+const dayActive = k => { const d = state.routine[k]; return !!d && (!d.modes || d.modes.includes(String(planDays()))); };
+const activeDays = () => Object.keys(state.routine).filter(dayActive);
+const dayExercises = k => state.routine[k].exercises.filter(exActive);
+const dayTitle = k => { const d = state.routine[k]; return planDays() === 4 && d.title4 ? d.title4 : d.title; };
+if (!session && !dayActive(currentDay)) currentDay = 'A';
+
 /* ================= HELPERS ================= */
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDur = ms => {
@@ -104,13 +113,18 @@ function lastRecord(name) {
 const sortedHistory = () => [...state.history].sort((a, b) => a.start - b.start);
 function histAsc() { state.history.sort((a, b) => a.start - b.start); }
 
-function makeSets(name, count) {
+// warmup=true: insere 1 série leve (warm) no início: ~50% da melhor carga anterior, 10 reps.
+// Séries de aquecimento nunca vão para o histórico, volume ou PRs.
+function makeSets(name, count, warmup) {
   const last = lastRecord(name);
-  return Array.from({ length: count }, (_, i) => {
+  const sets = Array.from({ length: count }, (_, i) => {
     const ls = last && (last.sets[i] || last.sets[last.sets.length - 1]);
     return { w: ls ? ls.w : 0, r: ls ? ls.r : 0, done: false };
   });
+  if (warmup) sets.unshift({ w: last ? Math.round(last.w * 0.5 / 2.5) * 2.5 : 0, r: 10, done: false, warm: true });
+  return sets;
 }
+const validSets = e => e.sets.filter(s => !s.warm);
 
 /* ================= TABS ================= */
 function showTab(t) {
@@ -128,7 +142,15 @@ document.querySelectorAll('.navbtn').forEach(b => b.onclick = () => showTab(b.da
 
 /* ================= TREINO ================= */
 function renderDayTabs() {
-  $('dayTabs').innerHTML = Object.keys(state.routine).map(k => {
+  const days = activeDays();
+  $('dayTabs').style.gridTemplateColumns = `repeat(${days.length}, minmax(0, 1fr))`;
+  document.querySelectorAll('#modeSeg button').forEach(b => {
+    const on = +b.dataset.mode === planDays();
+    b.classList.toggle('bg-lime-400', on); b.classList.toggle('text-black', on);
+    b.classList.toggle('bg-zinc-900', !on); b.classList.toggle('text-zinc-300', !on);
+    b.disabled = !!session; b.classList.toggle('opacity-50', !!session);
+  });
+  $('dayTabs').innerHTML = days.map(k => {
     const on = k === currentDay;
     const locked = session && session.day !== k;
     return `<button data-day="${k}" ${locked ? 'disabled' : ''} class="btn py-3 rounded-xl font-extrabold text-lg border ${on ? 'bg-lime-400 text-black border-lime-400' : 'bg-zinc-900 text-white border-zinc-700'} ${locked ? 'opacity-30' : ''}">${k}</button>`;
@@ -138,10 +160,13 @@ function renderDayTabs() {
 
 function renderTreino() {
   renderDayTabs();
+  if (!session && !dayActive(currentDay)) currentDay = 'A';
   const day = state.routine[currentDay];
-  $('dayTitle').textContent = `Treino ${currentDay} — ${day.title}`;
+  const exs = dayExercises(currentDay);
   const active = session && session.day === currentDay;
-  const list = active ? session.exercises : day.exercises.map(e => ({ baseId: e.id, name: e.name, sets: null, target: e.sets, reps: e.reps, restSeconds: e.restSeconds }));
+  $('dayTitle').textContent = `Treino ${currentDay} — ${active && session.title ? session.title : dayTitle(currentDay)}`;
+  $('dayMeta').textContent = `≈ ${estimateMinutes(exs)} min · ${exs.length} exercícios · ${exs.reduce((n, e) => n + e.sets, 0)} séries válidas · ${exs.filter(e => e.warmup).length} aquecimentos`;
+  const list = active ? session.exercises : exs.map(e => ({ baseId: e.id, name: e.name, sets: null, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, warmup: !!e.warmup }));
   viewList = list;
   if (!session) stopRest();
 
@@ -150,7 +175,7 @@ function renderTreino() {
     const last = lastRecord(e.name);
     const badge = last ? `Último: ${fmtNum(last.w)}kg x ${last.r} reps` : 'Sem registro';
     const swapped = active && base && base.name !== e.name;
-    const sets = active ? e.sets : makeSets(e.name, e.target);
+    const sets = active ? e.sets : makeSets(e.name, e.target, e.warmup);
     return `<div id="ex-card-${ei}" class="scroll-mt-40 bg-zinc-900 border border-zinc-800 rounded-2xl p-3">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0">
@@ -158,13 +183,13 @@ function renderTreino() {
             <h3 class="font-bold text-base leading-tight">${esc(e.name)}</h3>
             <button data-info="${ei}" aria-label="Como fazer" title="Como fazer" class="btn shrink-0 w-7 h-7 -mt-0.5 rounded-full border border-zinc-600 text-zinc-300 text-sm font-bold leading-none">ⓘ</button>
           </div>
-          <p class="text-sm text-zinc-300 mt-0.5">${e.target}x ${esc(e.reps)}${restOf(e, base) ? ` <span class="text-zinc-500">• Descanso: ${fmtRest(restOf(e, base))}</span>` : ''}${swapped ? ` <span class="text-amber-400">• substituiu ${esc(base.name)}</span>` : ''}</p>
+          <p class="text-sm text-zinc-300 mt-0.5">${(e.warmup || sets[0]?.warm) ? '<span class="text-amber-400">Aquec. + </span>' : ''}${e.target}x ${esc(e.reps)}${restOf(e, base) ? ` <span class="text-zinc-500">• Descanso: ${fmtRest(restOf(e, base))}</span>` : ''}${swapped ? ` <span class="text-amber-400">• substituiu ${esc(base.name)}</span>` : ''}</p>
           <span class="inline-block mt-1 text-xs font-bold px-2 py-1 rounded-full bg-zinc-800 ${last ? 'text-lime-300' : 'text-zinc-400'}">${badge}</span>
         </div>
         ${active ? `<button data-swap="${ei}" class="btn shrink-0 text-sm font-bold px-3 py-2 rounded-lg border border-amber-400 text-amber-400">Substituir</button>` : ''}
       </div>
       <div class="mt-3 space-y-2">
-        ${sets.map((s, si) => setRow(ei, si, s, active)).join('')}
+        ${sets.map((s, si) => setRow(ei, si, s, active, sets)).join('')}
       </div>
     </div>`;
   }).join('');
@@ -176,17 +201,27 @@ function renderTreino() {
   hud();
 }
 
-function setRow(ei, si, s, active) {
+function setRow(ei, si, s, active, sets) {
+  const label = s.warm ? 'Aq' : sets.slice(0, si).filter(x => !x.warm).length + 1;
   const d = active ? '' : 'disabled';
   const stepBtn = (kind, dir, label) => `<button ${d} data-step="${kind}" data-dir="${dir}" data-e="${ei}" data-s="${si}" class="btn w-11 h-12 rounded-lg bg-zinc-800 text-2xl font-bold">${label}</button>`;
   const inp = (kind, val, step) => `<input ${d} data-in="${kind}" data-e="${ei}" data-s="${si}" type="number" inputmode="decimal" min="0" step="${step}" value="${val || ''}" placeholder="0" class="w-full min-w-0 h-12 text-center text-lg font-bold bg-black border border-zinc-700 rounded-lg">`;
-  return `<div class="flex items-center gap-1.5 p-1.5 rounded-xl border border-zinc-800 ${s.done ? 'set-done' : ''}">
-    <span class="w-6 text-center text-sm font-extrabold text-zinc-400">${si + 1}</span>
+  return `<div class="flex items-center gap-1.5 p-1.5 rounded-xl border ${s.warm ? 'border-dashed border-amber-500/60' : 'border-zinc-800'} ${s.done ? 'set-done' : ''}">
+    <span class="w-6 text-center text-sm font-extrabold ${s.warm ? 'text-amber-400' : 'text-zinc-400'}" ${s.warm ? 'title="Aquecimento (não conta no volume/PR)"' : ''}>${label}</span>
     <div class="flex items-center flex-1 gap-1 min-w-0">${stepBtn('w', -1, '−')}${inp('w', s.w, 0.5)}${stepBtn('w', 1, '+')}<span class="text-xs text-zinc-500">kg</span></div>
     <div class="flex items-center flex-1 gap-1 min-w-0">${stepBtn('r', -1, '−')}${inp('r', s.r, 1)}${stepBtn('r', 1, '+')}</div>
     <input ${d} data-done="1" data-e="${ei}" data-s="${si}" type="checkbox" ${s.done ? 'checked' : ''} class="w-8 h-8 accent-lime-400 shrink-0">
   </div>`;
 }
+
+// seletor do plano semanal (3 dias base / 4 dias com Treino D) — bloqueado durante a sessão
+$('modeSeg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || session) return;
+  const m = +b.dataset.mode; if (m === planDays()) return;
+  state.settings.daysPerWeek = m; state.settings.daysPerWeekAt = Date.now(); save(false);
+  if (!dayActive(currentDay)) currentDay = 'A';
+  renderTreino();
+});
 
 // delegação de eventos
 $('exercises').addEventListener('click', e => {
@@ -210,11 +245,11 @@ $('exercises').addEventListener('change', e => {
   if (t.dataset.done) {
     s.done = t.checked;
     if (s.done) { // inicia o descanso, exceto se foi a última série da sessão
-      const allDone = session.exercises.every(x => x.sets.every(y => y.done));
+      const allDone = session.exercises.every(x => x.sets.every(y => y.warm || y.done));
       if (allDone) stopRest();
       else {
         const ex = session.exercises[+t.dataset.e];
-        startRest(restOf(ex, state.routine[session.day]?.exercises.find(x => x.id === ex.baseId)));
+        startRest(s.warm ? WARMUP_REST : restOf(ex, state.routine[session.day]?.exercises.find(x => x.id === ex.baseId)));
       }
     }
   }
@@ -239,6 +274,7 @@ function openInfo(ei) {
       ${block('🧍', 'Posição inicial', 'text-lime-400', info.pos)}
       ${block('🔁', 'Execução', 'text-sky-400', info.exec)}
       ${block('⚠️', 'Dica de falha / segurança', 'text-amber-400', info.tip)}
+      ${(it.warmup || base?.warmup) ? block('🔥', 'Aquecimento', 'text-orange-400', '1 série leve antes das séries válidas: ~50% da carga de trabalho, 8–10 repetições, longe da falha. Não conta para volume, histórico nem recordes.') : ''}
     </div>
     <button class="btn w-full mt-3 py-3 rounded-xl bg-lime-400 text-black font-extrabold" onclick="closeModal()">Entendi</button>`);
 }
@@ -252,10 +288,9 @@ $('cancelBtn').onclick = () => {
 };
 
 function startSession() {
-  const day = state.routine[currentDay];
   session = {
-    day: currentDay, start: Date.now(),
-    exercises: day.exercises.map(e => ({ baseId: e.id, name: e.name, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, sets: makeSets(e.name, e.sets) }))
+    day: currentDay, title: dayTitle(currentDay), plan: planDays(), start: Date.now(),
+    exercises: dayExercises(currentDay).map(e => ({ baseId: e.id, name: e.name, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, warmup: !!e.warmup, sets: makeSets(e.name, e.sets, e.warmup) }))
   };
   wakeWanted = true; requestWake();
   saveSession(); renderTreino(); tick();
@@ -287,14 +322,14 @@ function openSwap(ei) {
     if (v === '__custom') v = $('customEx').value.trim();
     if (!v) return;
     e.name = v;
-    e.sets = makeSets(v, e.target); // puxa histórico do substituto
+    e.sets = makeSets(v, e.target, e.warmup); // puxa histórico do substituto
     saveSession(); closeModal(); renderTreino();
   };
 }
 
 /* ---------- Finalizar ---------- */
 function confirmFinish() {
-  const pending = session.exercises.reduce((n, e) => n + e.sets.filter(s => !s.done).length, 0);
+  const pending = session.exercises.reduce((n, e) => n + validSets(e).filter(s => !s.done).length, 0);
   if (!pending) return finishSession();
   openModal(`<h3 class="text-xl font-bold mb-2">Finalizar sessão?</h3>
     <p class="text-zinc-400 mb-4">${pending} série(s) não concluída(s) — elas não contarão no volume nem serão salvas.</p>
@@ -305,12 +340,12 @@ function confirmFinish() {
 
 function finishSession() {
   const end = Date.now();
-  const totalSets = session.exercises.reduce((n, e) => n + e.sets.length, 0);
+  const totalSets = session.exercises.reduce((n, e) => n + validSets(e).length, 0);
   const exercises = session.exercises
-    .map(e => ({ name: e.name, sets: e.sets.filter(s => s.done).map(s => ({ w: s.w, r: s.r })) }))
+    .map(e => ({ name: e.name, sets: e.sets.filter(s => s.done && !s.warm).map(s => ({ w: s.w, r: s.r })) }))
     .filter(e => e.sets.length);
   const volume = exercises.reduce((v, e) => v + e.sets.reduce((a, s) => a + s.w * s.r, 0), 0);
-  const entry = { id: uid(), day: session.day, title: state.routine[session.day].title, start: session.start, end, duration: end - session.start, volume, exercises };
+  const entry = { id: uid(), day: session.day, title: session.title || dayTitle(session.day), plan: session.plan || planDays(), start: session.start, end, duration: end - session.start, volume, exercises };
   const prevHistory = state.history.slice(); // histórico ANTES desta sessão (base de PRs e comparativo)
   if (exercises.length) { state.history.push(entry); histAsc(); save(); }
   session = null; saveSession(); stopRest(); releaseWake();
@@ -343,7 +378,7 @@ setInterval(tick, 1000);
 
 /** Exercício atual: 1º com séries pendentes; se tudo feito, o último em que houve interação. */
 function currentExIdx() {
-  const i = session.exercises.findIndex(e => e.sets.some(s => !s.done));
+  const i = session.exercises.findIndex(e => e.sets.some(s => !s.warm && !s.done));
   if (i >= 0) return i;
   return Math.min(session.lastIdx ?? session.exercises.length - 1, session.exercises.length - 1);
 }
@@ -354,9 +389,9 @@ function hud() {
   if (!on) return;
   $('hudTime').textContent = fmtShort(Date.now() - session.start);
   const i = currentExIdx(), e = session.exercises[i];
-  const done = e.sets.filter(s => s.done).length;
+  const done = validSets(e).filter(s => s.done).length;
   $('hudExName').textContent = e.name;
-  $('hudExSets').textContent = `Exercício ${i + 1}/${session.exercises.length} · ${done}/${e.sets.length} séries`;
+  $('hudExSets').textContent = `Exercício ${i + 1}/${session.exercises.length} · ${done}/${validSets(e).length} séries`;
   updateWakeUI();
 }
 $('hudEx').onclick = () => {
@@ -475,6 +510,10 @@ function mergeData(remote) {
     if (remote.bodyWeight > 0) state.settings.bodyWeight = remote.bodyWeight; else delete state.settings.bodyWeight;
     state.settings.bodyWeightAt = remote.bodyWeightAt;
   }
+  // plano 3/4 dias: vence o valor mais recente (daysPerWeekAt)
+  if ((remote.daysPerWeekAt || 0) > (state.settings.daysPerWeekAt || 0) && (remote.daysPerWeek === 3 || remote.daysPerWeek === 4)) {
+    state.settings.daysPerWeek = remote.daysPerWeek; state.settings.daysPerWeekAt = remote.daysPerWeekAt;
+  }
   // só adota a rotina remota se for tão nova quanto a ficha local (evita reverter a ficha atualizada)
   if ((remote.routineVersion || 1) >= (state.routineVersion || 1) && (remote.updatedAt || 0) > (state.updatedAt || 0) && remote.routine) {
     state.routine = remote.routine; state.routineVersion = remote.routineVersion || 1;
@@ -507,7 +546,7 @@ async function sync() {
       }
     }
     save(false);
-    const body = { history: state.history, routine: state.routine, routineVersion: state.routineVersion, updatedAt: state.updatedAt, bodyWeight: state.settings.bodyWeight || null, bodyWeightAt: state.settings.bodyWeightAt || 0 };
+    const body = { history: state.history, routine: state.routine, routineVersion: state.routineVersion, updatedAt: state.updatedAt, bodyWeight: state.settings.bodyWeight || null, bodyWeightAt: state.settings.bodyWeightAt || 0, daysPerWeek: state.settings.daysPerWeek || null, daysPerWeekAt: state.settings.daysPerWeekAt || 0 };
     const files = { [GIST_FILE]: { content: JSON.stringify(body) } };
     if (state.settings.gistId) await gh('/gists/' + state.settings.gistId, { method: 'PATCH', body: JSON.stringify({ files }) });
     else {

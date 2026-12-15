@@ -21,7 +21,9 @@ function buildReport(entry, prevHistory, totalSets) {
   const density = Math.round(entry.volume / Math.max(minutes, 1)); // piso de 1 min evita divisão por ~0
 
   // comparativo com a última sessão do MESMO treino (A/B/C/D)
-  const prevSame = prevHistory.filter(h => h.day === entry.day).sort((a, b) => b.start - a.start)[0];
+  const sameDay = prevHistory.filter(h => h.day === entry.day).sort((a, b) => b.start - a.start);
+  // prefere a última sessão do mesmo treino E do mesmo plano (3/4 dias); sem plan salvo, usa a última do mesmo treino
+  const prevSame = sameDay.find(h => h.plan && h.plan === entry.plan) || sameDay[0];
   let cmp = { first: true };
   if (prevSame) {
     const pv = volumeOf(prevSame), diff = entry.volume - pv;

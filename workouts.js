@@ -5,38 +5,55 @@
    incremente ROUTINE_VERSION (a migração roda sozinha ao abrir o app).
    ===================================================================== */
 
-const ROUTINE_VERSION = 3;
+const ROUTINE_VERSION = 4;
 const FAIL = '6-8 (Falha)';
 const FAIL_B = '8-10 (Falha)';
+const WARMUP_REST = 60; // descanso (s) após a série de aquecimento
 
-// key = id estável (usado para achar tutorial/SVG); group = grupo muscular
-const mk = (key, group, name, sets, reps, restSeconds, alternatives) =>
-  ({ id: key, key, group, name, sets, reps, restSeconds, alternatives });
+/* opt: { id, warmup, modes }
+   - warmup: 1 série leve (~50% da carga) antes das séries válidas; NÃO entra no histórico/volume/PR
+   - modes:  ['3'] só no plano de 3 dias · ['4'] só no de 4 dias · omitido = sempre */
+const mk = (key, group, name, sets, reps, restSeconds, alternatives, opt = {}) => ({
+  id: opt.id || key, key, group, name, sets, reps, restSeconds, alternatives,
+  ...(opt.warmup ? { warmup: true } : {}), ...(opt.modes ? { modes: opt.modes } : {})
+});
 
+/* Plano base: 3 dias (A, B, C). O 4º dia (D) é opcional e, quando ativo,
+   os exercícios de ombro "extras" saem de A/B e passam a viver no D. */
 function defaultRoutine() {
   return {
-    A: { label: 'A', title: 'Peito e Tríceps', exercises: [
-      mk('a1', 'peito', 'Supino Inclinado com Halteres', 2, FAIL, 120, ['Supino Inclinado na Máquina', 'Supino Reto com Halteres']),
+    A: { label: 'A', title: 'Peito, Ombros e Tríceps', title4: 'Peito e Tríceps', exercises: [
+      mk('a1', 'peito', 'Supino Inclinado com Halteres', 2, FAIL, 120, ['Supino Inclinado na Máquina', 'Supino Reto com Halteres'], { warmup: true }),
       mk('a2', 'peito', 'Peck Deck (Voador)', 2, FAIL, 90, ['Crucifixo Reto com Halteres', 'Cross Over Bilateral Polia Média']),
+      mk('d2', 'ombros', 'Elevação Lateral com Halteres', 3, FAIL, 75, ['Elevação Lateral na Máquina', 'Elevação Lateral Bilateral no Cross Over'], { id: 'a5', modes: ['3'] }),
       mk('a3', 'triceps', 'Tríceps na Polia Alta (Barra Reta ou V)', 2, FAIL, 90, ['Tríceps Máquina (Mergulho)', 'Tríceps Corda na Polia Alta']),
       mk('a4', 'triceps', 'Tríceps Francês na Polia (Corda)', 2, FAIL, 90, ['Tríceps Testa com Halteres', 'Tríceps Francês com Halter'])] },
-    B: { label: 'B', title: 'Costas e Bíceps', exercises: [
-      mk('b1', 'costas', 'Puxada Alta Pegada Neutra', 2, FAIL, 120, ['Puxada Frontal Aberta', 'Barra Fixa (Livre ou Graviton)']),
+    B: { label: 'B', title: 'Costas, Ombro Posterior e Bíceps', title4: 'Costas e Bíceps', exercises: [
+      mk('b1', 'costas', 'Puxada Alta Pegada Neutra', 2, FAIL, 120, ['Puxada Frontal Aberta', 'Barra Fixa (Livre ou Graviton)'], { warmup: true }),
       mk('b2', 'costas', 'Remada Baixa na Polia (Triângulo)', 2, FAIL, 90, ['Remada Curvada com Halteres', 'Remada Máquina (Apoio no Peito)']),
+      mk('d3', 'ombros', 'Crucifixo Inverso na Máquina', 2, FAIL_B, 90, ['Crucifixo Inverso com Halteres (Banco Inclinado)', 'Face Pull na Polia Alta'], { id: 'b5', modes: ['3'] }),
       mk('b3', 'biceps', 'Rosca Direta com Halteres (Simultânea)', 2, FAIL, 90, ['Rosca Direta na Polia Baixa', 'Rosca Direta Barra W']),
       mk('b4', 'biceps', 'Rosca Martelo com Halteres (Simultânea)', 2, FAIL, 90, ['Rosca Martelo na Polia (Corda)', 'Rosca Scott na Máquina'])] },
     C: { label: 'C', title: 'Pernas Completo e Abdômen', exercises: [
-      mk('c1', 'pernas', 'Leg Press 45 ou Horizontal', 2, FAIL, 150, ['Hack Machine', 'Agachamento Goblet/Sumô com Halter']),
+      mk('c1', 'pernas', 'Leg Press 45 ou Horizontal', 2, FAIL, 150, ['Hack Machine', 'Agachamento Goblet/Sumô com Halter'], { warmup: true }),
       mk('c2', 'pernas', 'Cadeira Flexora', 2, FAIL, 90, ['Stiff com Halteres', 'Mesa Flexora']),
       mk('c3', 'pernas', 'Cadeira Extensora Bilateral', 2, FAIL, 90, ['Agachamento no Smith', 'Leg Press Pés Baixos']),
       mk('c4', 'panturrilha', 'Panturrilha na Máquina', 3, FAIL_B, 75, ['Panturrilha no Leg Press', 'Panturrilha em Pé com Halteres']),
-      mk('c5', 'abdomen', 'Abdominal na Polia Alta (Corda)', 3, FAIL_B, 75, ['Abdominal Máquina', 'Abdominal Infra na Paralela'])] },
-    D: { label: 'D', title: 'Ombros e Antebraço', exercises: [
-      mk('d1', 'ombros', 'Desenvolvimento com Halteres Sentado', 2, FAIL, 120, ['Desenvolvimento na Máquina', 'Desenvolvimento no Smith']),
+      mk('c5', 'abdomen', 'Abdominal na Polia Alta (Corda)', 2, FAIL_B, 75, ['Abdominal Máquina', 'Abdominal Infra na Paralela'])] },
+    D: { label: 'D', title: 'Ombros e Antebraço', modes: ['4'], exercises: [
+      mk('d1', 'ombros', 'Desenvolvimento com Halteres Sentado', 2, FAIL, 120, ['Desenvolvimento na Máquina', 'Desenvolvimento no Smith'], { warmup: true }),
       mk('d2', 'ombros', 'Elevação Lateral com Halteres', 3, FAIL, 75, ['Elevação Lateral na Máquina', 'Elevação Lateral Bilateral no Cross Over']),
       mk('d3', 'ombros', 'Crucifixo Inverso na Máquina', 2, FAIL_B, 90, ['Crucifixo Inverso com Halteres (Banco Inclinado)', 'Face Pull na Polia Alta']),
-      mk('d4', 'antebraco', 'Rosca Inversa na Polia Baixa', 2, FAIL_B, 90, ['Rosca Inversa com Barra W', 'Flexão de Punho com Halteres'])] }
+      mk('d4', 'antebraco', 'Rosca Inversa na Polia Baixa', 2, FAIL_B, 90, ['Rosca Inversa com Barra W', 'Rosca Martelo na Polia (Corda)']),
+      mk('d5', 'antebraco', 'Flexão de Punho com Halteres (Sentado)', 2, FAIL_B, 60, ['Flexão de Punho na Polia Baixa', 'Rosca de Punho Reversa com Halteres'])] }
   };
+}
+
+/** Estimativa de duração (min), calibrada em ~45 min para 4 exercícios x 2 séries:
+ *  por série (50s de execução + descanso) + 100s de aquecimento (se houver) + 330s de montagem/ajuste. */
+function estimateMinutes(exs) {
+  const sec = exs.reduce((t, e) => t + e.sets * (50 + (e.restSeconds || 90)) + (e.warmup ? 100 : 0) + 330, 0);
+  return Math.round(sec / 60 / 5) * 5;
 }
 
 /* ===================== ILUSTRAÇÕES (SVG vetorial) ===================== */
@@ -212,6 +229,14 @@ const GS_SVG = (() => {
     person({ sh: [90, 42], hip: [90, 82], knee: [92, 104], foot: [90, 124], toe: [102, 124], elbow: [92, 68], hand: [112, 52] }) +
     bell([112, 52]) + arrow('M108 96Q124 86 120 70'), 'Pegada pronada · foco no antebraço');
 
+  // D5 — Flexão de punho com halteres (sentado, antebraço apoiado na coxa)
+  S.d5 = () => wrap(
+    poly([[50, 105], [112, 105]], EQ) + poly([[70, 107], [70, 125]], EQT) + poly([[100, 107], [100, 125]], EQT) +
+    poly([[116, 90], [128, 100]], GHOST) + muscle(100, 88, 17, 4) +
+    person({ sh: [66, 52], hip: [70, 97], knee: [106, 97], foot: [108, 124], toe: [120, 124] }) +
+    poly([[66, 52], [84, 86], [118, 86], [128, 76]]) + bell([130, 72]) + arrow('M140 98Q150 84 138 70'),
+    'Antebraço apoiado · flexionar só o punho');
+
   return S;
 })();
 
@@ -297,6 +322,11 @@ const EXERCISE_INFO = {
     exec: 'Abra os braços em arco levando os cotovelos para trás e para os lados, focando no deltoide posterior e juntando as escápulas no final. Volte controlado.',
     tip: 'Não encolha o trapézio nem empurre o peito contra o apoio. Na falha, mantenha o ritmo constante e o peito apoiado.'
   },
+  d5: {
+    pos: 'Sentado, antebraço apoiado sobre a coxa com a palma para cima e o punho para fora do joelho. Halter seguro firme, punho relaxado e estendido para baixo.',
+    exec: 'Flexione só o punho levando o halter para cima, aperte o antebraço por 1s e desça devagar (2s) até o alongamento máximo, deixando o halter rolar até a ponta dos dedos.',
+    tip: 'Antebraço sempre colado na coxa e sem balançar o corpo. Use carga moderada: na falha, pare quando o punho não subir mais com amplitude completa.'
+  },
   d4: {
     pos: 'De frente para a polia baixa, barra reta com pegada pronada (palmas para baixo), cotovelos fixos ao lado do corpo e punhos neutros.',
     exec: 'Flexione os cotovelos levando a barra até a altura do peito, sentindo antebraço e braquiorradial. Desça em 2s até quase estender.',
@@ -346,7 +376,7 @@ const GROUP_INFO = {
 
 // Palavras-chave para adivinhar o grupo de exercícios digitados / alternativas (ordem importa)
 const GROUP_RULES = [
-  [/rosca inversa|flexão de punho|flexao de punho|antebra/i, 'antebraco'],
+  [/rosca inversa|rosca de punho|flexão de punho|flexao de punho|punho|antebra/i, 'antebraco'],
   [/crucifixo inverso|face pull|desenvolvimento|eleva[cç][aã]o (lateral|frontal)|ombro/i, 'ombros'],
   [/tr[ií]ceps/i, 'triceps'],
   [/rosca|b[ií]ceps/i, 'biceps'],
