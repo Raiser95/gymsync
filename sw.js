@@ -1,4 +1,4 @@
-const CACHE = 'gymsync-v5';
+const CACHE = 'gymsync-v6';
 const ASSETS = ['./', './index.html', './app.js', './workouts.js', './report.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

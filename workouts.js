@@ -5,42 +5,45 @@
    incremente ROUTINE_VERSION (a migração roda sozinha ao abrir o app).
    ===================================================================== */
 
-const ROUTINE_VERSION = 4;
+const ROUTINE_VERSION = 5;
 const FAIL = '6-8 (Falha)';
 const FAIL_B = '8-10 (Falha)';
 const WARMUP_REST = 60; // descanso (s) após a série de aquecimento
 
-/* opt: { id, warmup, modes }
+/* opt: { id, warmup, modes, restLabel }
    - warmup: 1 série leve (~50% da carga) antes das séries válidas; NÃO entra no histórico/volume/PR
-   - modes:  ['3'] só no plano de 3 dias · ['4'] só no de 4 dias · omitido = sempre */
+   - modes:  ['3'] só no plano de 3 dias · ['4'] só no de 4 dias · omitido = sempre
+   - restLabel: rótulo customizado de descanso no card (ex: '90-120s') */
 const mk = (key, group, name, sets, reps, restSeconds, alternatives, opt = {}) => ({
   id: opt.id || key, key, group, name, sets, reps, restSeconds, alternatives,
-  ...(opt.warmup ? { warmup: true } : {}), ...(opt.modes ? { modes: opt.modes } : {})
+  ...(opt.warmup ? { warmup: true } : {}),
+  ...(opt.modes ? { modes: opt.modes } : {}),
+  ...(opt.restLabel ? { restLabel: opt.restLabel } : {})
+});
+const mkBike = minutes => ({
+  type: 'Bike ergométrica', timing: 'Pós-treino', minutes, intensity: 'Moderado 6-7/10'
 });
 
 /* Plano base: 3 dias (A, B, C). O 4º dia (D) é opcional e, quando ativo,
    os exercícios de ombro "extras" saem de A/B e passam a viver no D. */
 function defaultRoutine() {
   return {
-    A: { label: 'A', title: 'Peito, Ombros e Tríceps', title4: 'Peito e Tríceps', exercises: [
+    A: { label: 'A', title: 'Peito, Ombros e Tríceps', title4: 'Peito e Tríceps', cardio: mkBike(20), exercises: [
       mk('a1', 'peito', 'Supino Inclinado com Halteres', 2, FAIL, 120, ['Supino Inclinado na Máquina', 'Supino Reto com Halteres'], { warmup: true }),
       mk('a2', 'peito', 'Peck Deck (Voador)', 2, FAIL, 90, ['Crucifixo Reto com Halteres', 'Cross Over Bilateral Polia Média']),
       mk('d2', 'ombros', 'Elevação Lateral com Halteres', 3, FAIL, 75, ['Elevação Lateral na Máquina', 'Elevação Lateral Bilateral no Cross Over'], { id: 'a5', modes: ['3'] }),
       mk('a3', 'triceps', 'Tríceps na Polia Alta (Barra Reta ou V)', 2, FAIL, 90, ['Tríceps Máquina (Mergulho)', 'Tríceps Corda na Polia Alta']),
       mk('a4', 'triceps', 'Tríceps Francês na Polia (Corda)', 2, FAIL, 90, ['Tríceps Testa com Halteres', 'Tríceps Francês com Halter'])] },
-    B: { label: 'B', title: 'Costas, Ombro Posterior e Bíceps', title4: 'Costas e Bíceps', exercises: [
+    B: { label: 'B', title: 'Costas, Ombro Posterior e Bíceps', title4: 'Costas e Bíceps', cardio: mkBike(20), exercises: [
       mk('b1', 'costas', 'Puxada Alta Pegada Neutra', 2, FAIL, 120, ['Puxada Frontal Aberta', 'Barra Fixa (Livre ou Graviton)'], { warmup: true }),
       mk('b2', 'costas', 'Remada Baixa na Polia (Triângulo)', 2, FAIL, 90, ['Remada Curvada com Halteres', 'Remada Máquina (Apoio no Peito)']),
       mk('d3', 'ombros', 'Crucifixo Inverso na Máquina', 2, FAIL_B, 90, ['Crucifixo Inverso com Halteres (Banco Inclinado)', 'Face Pull na Polia Alta'], { id: 'b5', modes: ['3'] }),
       mk('b3', 'biceps', 'Rosca Direta com Halteres (Simultânea)', 2, FAIL, 90, ['Rosca Direta na Polia Baixa', 'Rosca Direta Barra W']),
       mk('b4', 'biceps', 'Rosca Martelo com Halteres (Simultânea)', 2, FAIL, 90, ['Rosca Martelo na Polia (Corda)', 'Rosca Scott na Máquina'])] },
-    C: { label: 'C', title: 'Pernas Completo e Abdômen', exercises: [
-      mk('c1', 'pernas', 'Leg Press 45 ou Horizontal', 2, FAIL, 150, ['Hack Machine', 'Agachamento Goblet/Sumô com Halter'], { warmup: true }),
-      mk('c2', 'pernas', 'Cadeira Flexora', 2, FAIL, 90, ['Stiff com Halteres', 'Mesa Flexora']),
-      mk('c3', 'pernas', 'Cadeira Extensora Bilateral', 2, FAIL, 90, ['Agachamento no Smith', 'Leg Press Pés Baixos']),
-      mk('c4', 'panturrilha', 'Panturrilha na Máquina', 3, FAIL_B, 75, ['Panturrilha no Leg Press', 'Panturrilha em Pé com Halteres']),
-      mk('c5', 'abdomen', 'Abdominal na Polia Alta (Corda)', 2, FAIL_B, 75, ['Abdominal Máquina', 'Abdominal Infra na Paralela'])] },
-    D: { label: 'D', title: 'Ombros e Antebraço', modes: ['4'], exercises: [
+    C: { label: 'C', title: 'Pernas e Abdômen', cardio: mkBike(25), exercises: [
+      mk('c2', 'pernas', 'Cadeira Flexora', 2, FAIL, 105, ['Mesa Flexora', 'Stiff com Halteres', 'Leg Press 45 ou Horizontal'], { warmup: true, restLabel: '90-120s' }),
+      mk('c5', 'abdomen', 'Abdominal na Polia Alta (Corda)', 2, FAIL_B, 75, ['Panturrilha na Máquina', 'Abdominal Máquina'])] },
+    D: { label: 'D', title: 'Ombros e Antebraço', modes: ['4'], cardio: mkBike(15), exercises: [
       mk('d1', 'ombros', 'Desenvolvimento com Halteres Sentado', 2, FAIL, 120, ['Desenvolvimento na Máquina', 'Desenvolvimento no Smith'], { warmup: true }),
       mk('d2', 'ombros', 'Elevação Lateral com Halteres', 3, FAIL, 75, ['Elevação Lateral na Máquina', 'Elevação Lateral Bilateral no Cross Over']),
       mk('d3', 'ombros', 'Crucifixo Inverso na Máquina', 2, FAIL_B, 90, ['Crucifixo Inverso com Halteres (Banco Inclinado)', 'Face Pull na Polia Alta']),
@@ -51,9 +54,9 @@ function defaultRoutine() {
 
 /** Estimativa de duração (min), calibrada em ~45 min para 4 exercícios x 2 séries:
  *  por série (50s de execução + descanso) + 100s de aquecimento (se houver) + 330s de montagem/ajuste. */
-function estimateMinutes(exs) {
+function estimateMinutes(exs, cardioMin = 0) {
   const sec = exs.reduce((t, e) => t + e.sets * (50 + (e.restSeconds || 90)) + (e.warmup ? 100 : 0) + 330, 0);
-  return Math.round(sec / 60 / 5) * 5;
+  return Math.round(sec / 60 / 5) * 5 + (cardioMin > 0 ? cardioMin : 0);
 }
 
 /* ===================== ILUSTRAÇÕES (SVG vetorial) ===================== */
@@ -387,6 +390,13 @@ const GROUP_RULES = [
   [/leg press|agachamento|extensora|flexora|stiff|hack|smith|goblet|sum[oô]|afundo|perna/i, 'pernas']
 ];
 
+// Catálogo extra de exercícios que têm SVG + tutorial próprios mesmo como alternativas
+const EXTRA_KEYS = {
+  'Leg Press 45 ou Horizontal': 'c1',
+  'Cadeira Extensora Bilateral': 'c3',
+  'Panturrilha na Máquina': 'c4'
+};
+
 /**
  * Resolve tutorial + SVG para o exercício exibido no card.
  * @param {string} name   nome atual (pode ser substituto)
@@ -394,9 +404,10 @@ const GROUP_RULES = [
  */
 function resolveExerciseInfo(name, base) {
   const direct = Object.values(defaultRoutine()).flatMap(d => d.exercises).find(e => e.name === name);
-  if (direct && EXERCISE_INFO[direct.key]) {
-    const t = EXERCISE_INFO[direct.key];
-    return { title: name, svg: GS_SVG[direct.key](), pos: t.pos, exec: t.exec, tip: t.tip, note: '' };
+  const key = (direct && direct.key) || EXTRA_KEYS[name];
+  if (key && EXERCISE_INFO[key] && GS_SVG[key]) {
+    const t = EXERCISE_INFO[key];
+    return { title: name, svg: GS_SVG[key](), pos: t.pos, exec: t.exec, tip: t.tip, note: '' };
   }
   let group = null;
   for (const [re, g] of GROUP_RULES) if (re.test(name)) { group = g; break; }

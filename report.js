@@ -16,9 +16,17 @@ const bestSetOf = sets => sets.reduce((a, b) => (b.w > a.w || (b.w === a.w && b.
 function buildReport(entry, prevHistory, totalSets) {
   const doneSets = entry.exercises.reduce((n, e) => n + e.sets.length, 0);
   const bw = bodyWeightKg();
-  const kcal = Math.round(5.5 * bw * (entry.duration / 3600000));
-  const minutes = entry.duration / 60000;
-  const density = Math.round(entry.volume / Math.max(minutes, 1)); // piso de 1 min evita divisão por ~0
+  const cardioMin = entry.cardio?.minutes || 0;
+  const cardioType = entry.cardio?.type || 'Bike ergométrica';
+  const cardioIntensity = entry.cardio?.intensity || 'Moderado 6-7/10';
+  // Desconta do tempo de musculação apenas o tempo em que o timer da bike rodou dentro da sessão (evita contar em dobro)
+  const timerMs = Math.min(entry.duration, Math.max(0, entry.cardio?.timerMs || 0));
+  const liftMs = Math.max(0, entry.duration - timerMs);
+  const kcalLift = entry.exercises.length ? Math.round(5.5 * bw * (liftMs / 3600000)) : 0;
+  const kcalBike = cardioMin > 0 ? Math.round(7.0 * bw * (cardioMin / 60)) : 0; // ~7.0 METs (bike moderada 6-7/10)
+  const kcal = kcalLift + kcalBike;
+  const liftMinutes = liftMs / 60000;
+  const density = entry.volume > 0 ? Math.round(entry.volume / Math.max(liftMinutes, 1)) : 0; // volume da musculação / min de musculação
 
   // comparativo com a última sessão do MESMO treino (A/B/C/D)
   const sameDay = prevHistory.filter(h => h.day === entry.day).sort((a, b) => b.start - a.start);
@@ -48,7 +56,9 @@ function buildReport(entry, prevHistory, totalSets) {
     shortTitle: `Treino ${entry.day}`, subtitle: entry.title,
     date: d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }),
     time: d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-    duration: entry.duration, doneSets, totalSets, volume: entry.volume, cmp, kcal, bw, density, prs,
+    duration: entry.duration, doneSets, totalSets, volume: entry.volume, cmp,
+    kcal, kcalLift, kcalBike, cardioMin, cardioType, cardioIntensity,
+    bw, density, prs,
     exercises: entry.exercises.map(e => ({ name: e.name, ...bestSetOf(e.sets) }))
   };
 }
@@ -71,17 +81,21 @@ function renderReportModal(r) {
       <h3 class="text-xl font-extrabold leading-tight">${esc(r.title)}</h3>
       <p class="text-sm text-zinc-400">${r.date} · ${r.time}</p></div>
     <div class="grid grid-cols-2 gap-2 mb-3">
-      ${card('Tempo total', `<span class="font-mono">${fmtDur(r.duration)}</span>`, `${r.doneSets}/${r.totalSets} séries`)}
+      ${card('Tempo total', `<span class="font-mono">${fmtDur(r.duration)}</span>`, `${r.doneSets}/${r.totalSets} séries${r.cardioMin ? ` · 🚴 ${r.cardioMin} min` : ''}`)}
       ${card('Volume total', `${fmtNum(r.volume)} kg`, esc(cmpText(r)), cmpColor(r))}
-      ${card('Calorias est.', `${fmtNum(r.kcal)} kcal`, `Estimativa (base: ${fmtNum(r.bw)} kg)`)}
+      ${card('Calorias est.', `${fmtNum(r.kcal)} kcal`, r.cardioMin ? `${fmtNum(r.kcalLift)} musc. + ${fmtNum(r.kcalBike)} bike (${fmtNum(r.bw)} kg)` : `Estimativa (base: ${fmtNum(r.bw)} kg)`)}
       ${card('Densidade', `${fmtNum(r.density)} kg/min`, 'Volume por minuto')}
     </div>
+    ${r.cardioMin ? `<div class="flex items-center justify-between gap-2 bg-sky-950/40 border border-sky-400/40 rounded-xl px-3 py-2 mb-3">
+      <span class="text-xs font-bold text-sky-300">🚴 ${esc(r.cardioType)} (${esc(r.cardioIntensity)})</span>
+      <span class="text-xs font-extrabold text-sky-400 shrink-0">${r.cardioMin} min · +${fmtNum(r.kcalBike)} kcal</span>
+    </div>` : ''}
     <p class="text-xs font-extrabold uppercase tracking-wide text-amber-400 mb-1">🏆 Destaques / recordes</p>
     <div class="flex flex-wrap gap-1.5 mb-3">${r.prs.length ? r.prs.map(p => `
       <span class="text-xs font-bold rounded-full px-2.5 py-1 ${p.type === 'load' ? 'bg-amber-400 text-black' : 'bg-lime-400 text-black'}">${p.type === 'load' ? '🏋️' : '⚡'} ${esc(p.name)} — ${prLabel(p)}</span>`).join('')
       : '<span class="text-sm text-zinc-500">Nenhum recorde desta vez.</span>'}</div>
     <p class="text-xs font-extrabold uppercase tracking-wide text-zinc-400 mb-1">Melhor série por exercício</p>
-    <ul class="text-sm space-y-1 mb-3">${r.exercises.map(e => `<li class="flex justify-between gap-3 border-b border-zinc-900 pb-1"><span class="truncate">${esc(e.name)}</span><span class="font-bold shrink-0">${fmtNum(e.w)}kg × ${e.r}</span></li>`).join('')}</ul>
+    <ul class="text-sm space-y-1 mb-3">${r.exercises.length ? r.exercises.map(e => `<li class="flex justify-between gap-3 border-b border-zinc-900 pb-1"><span class="truncate">${esc(e.name)}</span><span class="font-bold shrink-0">${fmtNum(e.w)}kg × ${e.r}</span></li>`).join('') : '<li class="text-zinc-500">Sessão exclusiva de cardio.</li>'}</ul>
     <p id="finishSync" class="text-xs text-zinc-400 mb-2"></p>
     <div class="sticky -bottom-5 -mx-5 px-5 py-3 bg-zinc-950 border-t border-zinc-800 space-y-2">
       <div class="grid grid-cols-2 gap-2">
@@ -119,12 +133,15 @@ function reportText(r) {
   const L = [];
   L.push(`🏋️ *GymSync — ${r.title}*`, `📅 ${r.date} ${r.time}`, '');
   L.push(`⏱️ Tempo: ${fmtDur(r.duration)} (${r.doneSets}/${r.totalSets} séries)`);
+  if (r.cardioMin) L.push(`🚴 Cardio: ${r.cardioMin} min — ${r.cardioType} (${r.cardioIntensity})`);
   L.push(`📦 Volume: ${fmtNum(r.volume)} kg — ${cmpText(r)}`);
-  L.push(`🔥 Calorias: ~${fmtNum(r.kcal)} kcal (base: ${fmtNum(r.bw)} kg)`);
+  L.push(`🔥 Calorias: ~${fmtNum(r.kcal)} kcal (${r.cardioMin ? `${fmtNum(r.kcalLift)} musc. + ${fmtNum(r.kcalBike)} bike · ` : ''}base: ${fmtNum(r.bw)} kg)`);
   L.push(`⚡ Densidade: ${fmtNum(r.density)} kg/min`);
   if (r.prs.length) { L.push('', '🏆 *Recordes*'); r.prs.forEach(p => L.push(`• ${p.name} — ${prLabel(p)}`)); }
-  L.push('', '💪 *Exercícios (melhor série)*');
-  r.exercises.forEach(e => L.push(`• ${e.name} — ${fmtNum(e.w)}kg × ${e.r}`));
+  if (r.exercises.length) {
+    L.push('', '💪 *Exercícios (melhor série)*');
+    r.exercises.forEach(e => L.push(`• ${e.name} — ${fmtNum(e.w)}kg × ${e.r}`));
+  }
   return L.join('\n');
 }
 
@@ -162,12 +179,17 @@ function drawReportCard(r) {
   txt(`${r.date}  ·  ${r.time}`, 70, 480, 42, GRAY, 'normal');
 
   // 4 cards de métricas
+  const SKY = '#38bdf8';
   const cw = 470, ch = 330, gap = 40, x0 = 70, y0 = 560;
   const cards = [
-    { l: 'TEMPO TOTAL', v: fmtDur(r.duration), s: [[`${r.doneSets}/${r.totalSets} séries`, GRAY]] },
+    { l: 'TEMPO TOTAL', v: fmtDur(r.duration), s: r.cardioMin
+      ? [[`${r.doneSets}/${r.totalSets} séries`, GRAY], [`Bike: ${r.cardioMin} min concluídos`, SKY]]
+      : [[`${r.doneSets}/${r.totalSets} séries`, GRAY]] },
     { l: 'VOLUME TOTAL', v: `${fmtNum(r.volume)} kg`, s: r.cmp.first ? [['Primeira sessão registrada', GRAY]] :
       [[`${signed(r.cmp.diff)} kg${r.cmp.pct == null ? '' : ` (${signed(r.cmp.pct, 1)}%)`}`, r.cmp.diff > 0 ? LIME : r.cmp.diff < 0 ? RED : '#d4d4d8'], [`vs. último ${r.shortTitle}`, GRAY]] },
-    { l: 'CALORIAS EST.', v: `${fmtNum(r.kcal)} kcal`, s: [[`Estimativa (base: ${fmtNum(r.bw)} kg)`, GRAY]] },
+    { l: 'CALORIAS EST.', v: `${fmtNum(r.kcal)} kcal`, s: r.cardioMin
+      ? [[`${fmtNum(r.kcalLift)} musc. + ${fmtNum(r.kcalBike)} bike`, SKY], [`Base: ${fmtNum(r.bw)} kg`, GRAY]]
+      : [[`Estimativa (base: ${fmtNum(r.bw)} kg)`, GRAY]] },
     { l: 'DENSIDADE', v: `${fmtNum(r.density)} kg/min`, s: [['Volume por minuto', GRAY]] }
   ];
   cards.forEach((k, i) => {

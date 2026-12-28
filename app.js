@@ -67,6 +67,7 @@ function parseRest(v) {
   return m[1] ? (+m[1]) * 60 + (+m[2] || 0) : +m[2];
 }
 const restOf = (e, base) => e.restSeconds ?? (e.rest ? parseRest(e.rest) : (base?.restSeconds ?? 0));
+const restTextOf = (e, base) => e.restLabel || base?.restLabel || (restOf(e, base) ? fmtRest(restOf(e, base)) : '');
 
 let restEnd = 0, restDone = false, restHideAt = 0;
 function startRest(sec) {
@@ -95,6 +96,137 @@ $('rest15').onclick = () => {
   restEnd = Math.max(restEnd, Date.now()) + 15000; restDone = false; renderRest();
 };
 $('restSkip').onclick = stopRest;
+
+/* ---------- Cardio (Bike ergométrica) ---------- */
+const cardioDraft = {}; // ajustes pré-sessão por dia (minutos / ativado hoje)
+function baseCardio(dayKey) {
+  return state.routine[dayKey]?.cardio || { type: 'Bike ergométrica', timing: 'Pós-treino', minutes: 20, intensity: 'Moderado 6-7/10' };
+}
+function getCardioDraft(dayKey) {
+  const b = baseCardio(dayKey);
+  if (!cardioDraft[dayKey]) cardioDraft[dayKey] = { enabled: true, targetMin: b.minutes };
+  return { ...b, ...cardioDraft[dayKey] };
+}
+function makeSessionCardio(dayKey) {
+  const d = getCardioDraft(dayKey);
+  const min = Math.max(1, Math.min(180, Math.round(d.targetMin || d.minutes || 20)));
+  return {
+    type: d.type, timing: d.timing, intensity: d.intensity,
+    enabled: d.enabled !== false, targetMin: min,
+    running: false, startedAt: 0, endAt: 0, remSec: min * 60, elapsedSec: 0,
+    done: false, doneMin: 0
+  };
+}
+function ensureSessionCardio() {
+  if (session && !session.cardio) { session.cardio = makeSessionCardio(session.day); saveSession(); }
+  return session?.cardio || null;
+}
+function bikeElapsedSec(c) {
+  if (!c) return 0;
+  return c.elapsedSec + (c.running && c.startedAt ? Math.max(0, Math.round((Date.now() - c.startedAt) / 1000)) : 0);
+}
+function bikeRemSec(c) {
+  if (!c) return 0;
+  return c.running ? Math.max(0, Math.ceil((c.endAt - Date.now()) / 1000)) : Math.max(0, c.remSec || 0);
+}
+let bikeFlashUntil = 0;
+function startBike() {
+  if (!session) startSession();
+  const c = ensureSessionCardio(); if (!c) return;
+  c.enabled = true; c.done = false;
+  if (c.remSec <= 0) { c.remSec = c.targetMin * 60; c.elapsedSec = 0; }
+  c.running = true; c.startedAt = Date.now(); c.endAt = Date.now() + c.remSec * 1000;
+  bikeFlashUntil = 0;
+  saveSession(); renderTreino(); renderBike();
+}
+function pauseBike() {
+  const c = ensureSessionCardio(); if (!c || !c.running) return;
+  c.elapsedSec = bikeElapsedSec(c);
+  c.remSec = bikeRemSec(c);
+  c.running = false; c.startedAt = 0; c.endAt = 0;
+  saveSession(); renderTreino(); renderBike();
+}
+function completeBike(customMin) {
+  if (!session) return;
+  const c = ensureSessionCardio(); if (!c) return;
+  if (c.running) { c.elapsedSec = bikeElapsedSec(c); c.running = false; c.startedAt = 0; c.endAt = 0; }
+  const autoMin = c.elapsedSec >= 30 ? Math.max(1, Math.round(c.elapsedSec / 60)) : c.targetMin;
+  c.enabled = true; c.done = true; c.remSec = 0;
+  c.doneMin = Math.max(1, Math.round(customMin || autoMin || c.targetMin));
+  bikeFlashUntil = Date.now() + 4000;
+  saveSession(); renderTreino(); renderBike();
+}
+function resetBike() {
+  const c = ensureSessionCardio(); if (!c) return;
+  c.running = false; c.startedAt = 0; c.endAt = 0; c.elapsedSec = 0;
+  c.remSec = c.targetMin * 60; c.done = false; c.doneMin = 0; bikeFlashUntil = 0;
+  saveSession(); renderTreino(); renderBike();
+}
+function setCardioMinutes(dayKey, newMin) {
+  const m = Math.max(1, Math.min(180, Math.round(newMin || 1)));
+  if (session && session.day === dayKey) {
+    const c = ensureSessionCardio();
+    const diffSec = (m - c.targetMin) * 60;
+    c.targetMin = m;
+    if (c.done) c.doneMin = m;
+    else if (c.running) { c.remSec = Math.max(5, bikeRemSec(c) + diffSec); c.endAt = Date.now() + c.remSec * 1000; }
+    else c.remSec = Math.max(0, c.elapsedSec > 0 ? c.remSec + diffSec : m * 60);
+    saveSession();
+  } else {
+    getCardioDraft(dayKey);
+    cardioDraft[dayKey].targetMin = m;
+  }
+  renderTreino(); renderBike();
+}
+function toggleCardioEnabled(dayKey) {
+  if (session && session.day === dayKey) {
+    const c = ensureSessionCardio();
+    if (c.running) pauseBike();
+    c.enabled = !c.enabled;
+    if (!c.enabled) { c.done = false; bikeFlashUntil = 0; }
+    saveSession();
+  } else {
+    const d = getCardioDraft(dayKey);
+    cardioDraft[dayKey].enabled = !d.enabled;
+  }
+  renderTreino(); renderBike();
+}
+function renderBike() {
+  const bar = $('bikeBar'); if (!bar) return;
+  const c = session ? ensureSessionCardio() : null;
+  if (!c || !c.enabled) { bar.classList.add('hidden'); return; }
+  if (c.running) {
+    const left = bikeRemSec(c);
+    if (left <= 0) {
+      c.elapsedSec = bikeElapsedSec(c);
+      c.running = false; c.startedAt = 0; c.endAt = 0; c.remSec = 0;
+      c.done = true; c.doneMin = c.targetMin;
+      bikeFlashUntil = Date.now() + 6000;
+      saveSession();
+      if (navigator.vibrate) navigator.vibrate([250, 120, 250]); // sem áudio: não pausa Spotify no iPhone
+      notifyUser('Bike concluída! 🚴', `${c.doneMin} min de ${c.type} finalizados.`, 'gs-bike');
+      renderTreino();
+    }
+  }
+  const showBar = c.running || (c.elapsedSec > 0 && !c.done) || (c.done && Date.now() < bikeFlashUntil);
+  bar.classList.toggle('hidden', !showBar);
+  if (!showBar) return;
+  const t = $('bikeTime');
+  if (c.done) {
+    t.textContent = 'Concluída! ✓';
+  } else {
+    const left = bikeRemSec(c);
+    t.textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+  }
+  $('bikeToggle').textContent = c.running ? 'Pausar' : 'Retomar';
+  $('bikeToggle').classList.toggle('hidden', c.done);
+  $('bikePlus5').classList.toggle('hidden', c.done);
+  $('bikeDoneBtn').classList.toggle('hidden', c.done);
+}
+setInterval(renderBike, 500);
+$('bikePlus5').onclick = () => { if (session) setCardioMinutes(session.day, ensureSessionCardio().targetMin + 5); };
+$('bikeToggle').onclick = () => { if (!session) return; ensureSessionCardio().running ? pauseBike() : startBike(); };
+$('bikeDoneBtn').onclick = () => completeBike();
 
 /** Última sessão que contém o exercício -> melhor série (maior carga). */
 function lastRecord(name) {
@@ -164,9 +296,14 @@ function renderTreino() {
   const day = state.routine[currentDay];
   const exs = dayExercises(currentDay);
   const active = session && session.day === currentDay;
+  if (active) ensureSessionCardio();
+  const cView = active ? session.cardio : getCardioDraft(currentDay);
+  const muscMin = estimateMinutes(exs, 0);
+  const bikeMin = cView.enabled ? cView.targetMin : 0;
+  const warms = exs.filter(e => e.warmup).length;
   $('dayTitle').textContent = `Treino ${currentDay} — ${active && session.title ? session.title : dayTitle(currentDay)}`;
-  $('dayMeta').textContent = `≈ ${estimateMinutes(exs)} min · ${exs.length} exercícios · ${exs.reduce((n, e) => n + e.sets, 0)} séries válidas · ${exs.filter(e => e.warmup).length} aquecimentos`;
-  const list = active ? session.exercises : exs.map(e => ({ baseId: e.id, name: e.name, sets: null, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, warmup: !!e.warmup }));
+  $('dayMeta').textContent = `≈ ${muscMin + bikeMin} min${bikeMin ? ` (${muscMin} musc. + ${bikeMin} bike)` : ''} · ${exs.length} exercícios · ${exs.reduce((n, e) => n + e.sets, 0)} séries válidas${warms ? ` · ${warms} aquec.` : ''}`;
+  const list = active ? session.exercises : exs.map(e => ({ baseId: e.id, name: e.name, sets: null, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, restLabel: e.restLabel, warmup: !!e.warmup }));
   viewList = list;
   if (!session) stopRest();
 
@@ -176,6 +313,7 @@ function renderTreino() {
     const badge = last ? `Último: ${fmtNum(last.w)}kg x ${last.r} reps` : 'Sem registro';
     const swapped = active && base && base.name !== e.name;
     const sets = active ? e.sets : makeSets(e.name, e.target, e.warmup);
+    const rTxt = restTextOf(e, base);
     return `<div id="ex-card-${ei}" class="scroll-mt-40 bg-zinc-900 border border-zinc-800 rounded-2xl p-3">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0">
@@ -183,7 +321,7 @@ function renderTreino() {
             <h3 class="font-bold text-base leading-tight">${esc(e.name)}</h3>
             <button data-info="${ei}" aria-label="Como fazer" title="Como fazer" class="btn shrink-0 w-7 h-7 -mt-0.5 rounded-full border border-zinc-600 text-zinc-300 text-sm font-bold leading-none">ⓘ</button>
           </div>
-          <p class="text-sm text-zinc-300 mt-0.5">${(e.warmup || sets[0]?.warm) ? '<span class="text-amber-400">Aquec. + </span>' : ''}${e.target}x ${esc(e.reps)}${restOf(e, base) ? ` <span class="text-zinc-500">• Descanso: ${fmtRest(restOf(e, base))}</span>` : ''}${swapped ? ` <span class="text-amber-400">• substituiu ${esc(base.name)}</span>` : ''}</p>
+          <p class="text-sm text-zinc-300 mt-0.5">${(e.warmup || sets[0]?.warm) ? '<span class="text-amber-400">Aquec. + </span>' : ''}${e.target}x ${esc(e.reps)}${rTxt ? ` <span class="text-zinc-500">• Descanso: ${esc(rTxt)}</span>` : ''}${swapped ? ` <span class="text-amber-400">• substituiu ${esc(base.name)}</span>` : ''}</p>
           <span class="inline-block mt-1 text-xs font-bold px-2 py-1 rounded-full bg-zinc-800 ${last ? 'text-lime-300' : 'text-zinc-400'}">${badge}</span>
         </div>
         ${active ? `<button data-swap="${ei}" class="btn shrink-0 text-sm font-bold px-3 py-2 rounded-lg border border-amber-400 text-amber-400">Substituir</button>` : ''}
@@ -194,11 +332,84 @@ function renderTreino() {
     </div>`;
   }).join('');
 
+  renderCardioCard(cView, active);
+
   $('sessionBtn').textContent = active ? '■ Finalizar Sessão' : (session ? `Sessão em andamento (Treino ${session.day})` : '▶ Iniciar Sessão');
   $('sessionBtn').className = 'btn w-full py-4 rounded-xl text-lg font-extrabold ' + (active ? 'bg-red-500 text-white' : 'bg-lime-400 text-black');
   $('sessionBtn').disabled = !!session && !active;
   $('cancelBtn').classList.toggle('hidden', !session);
   hud();
+}
+
+function renderCardioCard(c, active) {
+  const locked = !!session && !active;
+  const d = locked ? 'disabled' : '';
+  if (!c.enabled) {
+    $('cardioBox').innerHTML = `<div class="scroll-mt-40 bg-zinc-900/60 border border-dashed border-zinc-800 rounded-2xl p-3 flex items-center justify-between gap-2">
+      <div>
+        <p class="text-sm font-bold text-zinc-400">🚴 Cardio da Sessão — Desativado hoje</p>
+        <p class="text-xs text-zinc-500">${esc(c.timing)} • ${esc(c.type)} (${esc(c.intensity)})</p>
+      </div>
+      <button ${d} data-cact="toggle" class="btn shrink-0 text-xs font-bold px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sky-300">Ativar</button>
+    </div>`;
+    return;
+  }
+  const running = active && c.running;
+  const paused = active && !c.running && c.elapsedSec > 0 && !c.done;
+  const done = active && c.done;
+  const rem = active ? bikeRemSec(c) : c.targetMin * 60;
+  const remFmt = String(Math.floor(rem / 60)).padStart(2, '0') + ':' + String(rem % 60).padStart(2, '0');
+  const partialMin = active ? Math.max(1, Math.round(bikeElapsedSec(c) / 60)) : c.targetMin;
+
+  let actions = '';
+  if (done) {
+    actions = `<div class="mt-3 flex items-center justify-between gap-2 bg-emerald-950/60 border border-emerald-500/50 rounded-xl px-3 py-2.5">
+      <span class="text-sm font-extrabold text-lime-400">✓ Bike concluída (${c.doneMin} min)</span>
+      <button data-cact="reset" class="btn text-xs font-bold px-3 py-1.5 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-300">Refazer</button>
+    </div>`;
+  } else if (running) {
+    actions = `<div class="mt-3 flex items-center gap-2">
+      <div class="flex-1 bg-black border border-sky-400/50 rounded-xl px-3 py-2 flex items-center justify-between">
+        <span class="text-xs font-bold uppercase text-sky-300">Pedalando</span>
+        <span id="cardioCardTime" class="text-xl font-mono font-extrabold tabular-nums text-sky-400">${remFmt}</span>
+      </div>
+      <button data-cact="pause" class="btn px-3.5 py-3 rounded-xl bg-zinc-800 border border-zinc-700 font-bold text-sm">⏸ Pausar</button>
+      <button data-cact="done" class="btn px-3.5 py-3 rounded-xl bg-sky-400 text-black font-extrabold text-sm">✓ Concluir</button>
+    </div>`;
+  } else if (paused) {
+    actions = `<div class="mt-3 grid grid-cols-2 gap-2">
+      <button data-cact="start" class="btn py-3 rounded-xl bg-sky-400 text-black font-extrabold text-sm">▶ Retomar (${remFmt})</button>
+      <button data-cact="done" class="btn py-3 rounded-xl bg-zinc-800 border border-zinc-700 font-bold text-sm text-lime-300">✓ Concluir (${partialMin}m)</button>
+    </div>`;
+  } else {
+    actions = `<div class="mt-3 flex items-center gap-2">
+      <button ${d} data-cact="start" class="btn flex-1 py-3 rounded-xl bg-sky-400 text-black font-extrabold text-sm">▶ Iniciar Bike (${c.targetMin} min)</button>
+      ${active ? `<button data-cact="doneFull" class="btn px-3 py-3 rounded-xl bg-zinc-800 border border-zinc-700 font-bold text-xs text-zinc-200">✓ Já fiz</button>` : ''}
+    </div>`;
+  }
+
+  $('cardioBox').innerHTML = `<div class="scroll-mt-40 bg-zinc-900 border ${done ? 'border-emerald-500/60' : 'border-sky-500/40'} rounded-2xl p-3">
+    <div class="flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          <h3 class="font-bold text-base leading-tight">🚴 Cardio da Sessão</h3>
+          <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-sky-950 text-sky-300 border border-sky-500/30">${esc(c.timing)}</span>
+        </div>
+        <p class="text-sm text-zinc-300 mt-0.5">${esc(c.type)} <span class="text-zinc-500">• ${esc(c.intensity)}</span></p>
+      </div>
+      <button ${d} data-cact="toggle" class="btn shrink-0 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-300">Sem bike hoje</button>
+    </div>
+    <div class="mt-2.5 flex items-center justify-between gap-2 bg-black/60 border border-zinc-800 rounded-xl px-2.5 py-1.5">
+      <span class="text-xs font-bold uppercase text-zinc-400">Meta de hoje</span>
+      <div class="flex items-center gap-1.5">
+        <button ${d} data-cact="step" data-dir="-5" class="btn w-9 h-9 rounded-lg bg-zinc-800 text-base font-extrabold">−5</button>
+        <input ${d} id="cardioMinInput" type="number" inputmode="numeric" min="1" max="180" value="${c.targetMin}" class="w-14 h-9 text-center text-base font-extrabold bg-zinc-950 border border-zinc-700 rounded-lg">
+        <span class="text-xs text-zinc-400 font-bold">min</span>
+        <button ${d} data-cact="step" data-dir="5" class="btn w-9 h-9 rounded-lg bg-zinc-800 text-base font-extrabold">+5</button>
+      </div>
+    </div>
+    ${actions}
+  </div>`;
 }
 
 function setRow(ei, si, s, active, sets) {
@@ -221,6 +432,25 @@ $('modeSeg').addEventListener('click', e => {
   state.settings.daysPerWeek = m; state.settings.daysPerWeekAt = Date.now(); save(false);
   if (!dayActive(currentDay)) currentDay = 'A';
   renderTreino();
+});
+
+// eventos do card de cardio (Bike ergométrica)
+$('cardioBox').addEventListener('click', e => {
+  const b = e.target.closest('button[data-cact]'); if (!b) return;
+  const act = b.dataset.cact;
+  if (act === 'toggle') return toggleCardioEnabled(currentDay);
+  if (act === 'step') {
+    const cur = (session && session.day === currentDay ? ensureSessionCardio().targetMin : getCardioDraft(currentDay).targetMin);
+    return setCardioMinutes(currentDay, cur + (+b.dataset.dir));
+  }
+  if (act === 'start') return startBike();
+  if (act === 'pause') return pauseBike();
+  if (act === 'done') return completeBike();
+  if (act === 'doneFull') return completeBike(ensureSessionCardio()?.targetMin);
+  if (act === 'reset') return resetBike();
+});
+$('cardioBox').addEventListener('change', e => {
+  if (e.target.id === 'cardioMinInput') setCardioMinutes(currentDay, parseInt(e.target.value, 10) || 1);
 });
 
 // delegação de eventos
@@ -284,13 +514,14 @@ $('cancelBtn').onclick = () => {
   openModal(`<h3 class="text-xl font-bold mb-2">Cancelar sessão?</h3><p class="text-zinc-400 mb-4">Os dados desta sessão serão descartados.</p>
   <div class="grid grid-cols-2 gap-2"><button class="btn py-3 rounded-xl bg-zinc-800 font-bold" onclick="closeModal()">Voltar</button>
   <button class="btn py-3 rounded-xl bg-red-500 font-bold" id="yesCancel">Descartar</button></div>`);
-  $('yesCancel').onclick = () => { session = null; saveSession(); releaseWake(); closeModal(); renderTreino(); tick(); };
+  $('yesCancel').onclick = () => { const d = session?.day; session = null; if (d) delete cardioDraft[d]; saveSession(); stopRest(); releaseWake(); closeModal(); renderTreino(); renderBike(); tick(); };
 };
 
 function startSession() {
   session = {
     day: currentDay, title: dayTitle(currentDay), plan: planDays(), start: Date.now(),
-    exercises: dayExercises(currentDay).map(e => ({ baseId: e.id, name: e.name, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, warmup: !!e.warmup, sets: makeSets(e.name, e.sets, e.warmup) }))
+    cardio: makeSessionCardio(currentDay),
+    exercises: dayExercises(currentDay).map(e => ({ baseId: e.id, name: e.name, target: e.sets, reps: e.reps, restSeconds: e.restSeconds, restLabel: e.restLabel, warmup: !!e.warmup, sets: makeSets(e.name, e.sets, e.warmup) }))
   };
   wakeWanted = true; requestWake();
   saveSession(); renderTreino(); tick();
@@ -330,30 +561,68 @@ function openSwap(ei) {
 /* ---------- Finalizar ---------- */
 function confirmFinish() {
   const pending = session.exercises.reduce((n, e) => n + validSets(e).filter(s => !s.done).length, 0);
-  if (!pending) return finishSession();
-  openModal(`<h3 class="text-xl font-bold mb-2">Finalizar sessão?</h3>
-    <p class="text-zinc-400 mb-4">${pending} série(s) não concluída(s) — elas não contarão no volume nem serão salvas.</p>
-    <div class="grid grid-cols-2 gap-2"><button class="btn py-3 rounded-xl bg-zinc-800 font-bold" onclick="closeModal()">Voltar</button>
-    <button id="yesFinish" class="btn py-3 rounded-xl bg-red-500 font-bold">Finalizar</button></div>`);
-  $('yesFinish').onclick = finishSession;
+  const c = ensureSessionCardio();
+  const bikeUntouched = c && c.enabled && !c.done && bikeElapsedSec(c) < 30;
+  if (!pending && !bikeUntouched) return finishSession();
+  if (pending) {
+    openModal(`<h3 class="text-xl font-bold mb-2">Finalizar sessão?</h3>
+      <p class="text-zinc-400 mb-4">${pending} série(s) não concluída(s) — elas não contarão no volume nem serão salvas.${bikeUntouched ? ` A bike (${c.targetMin} min) também não foi iniciada.` : ''}</p>
+      <div class="space-y-2">
+        ${bikeUntouched ? `<button id="yesFinishWithBike" class="btn w-full py-3 rounded-xl bg-sky-400 text-black font-extrabold">Finalizar + contar ${c.targetMin} min de Bike</button>` : ''}
+        <div class="grid grid-cols-2 gap-2">
+          <button class="btn py-3 rounded-xl bg-zinc-800 font-bold" onclick="closeModal()">Voltar</button>
+          <button id="yesFinish" class="btn py-3 rounded-xl bg-red-500 font-bold">Finalizar${bikeUntouched ? ' sem Bike' : ''}</button>
+        </div>
+      </div>`);
+    $('yesFinish').onclick = () => finishSession(bikeUntouched ? 0 : undefined);
+    if ($('yesFinishWithBike')) $('yesFinishWithBike').onclick = () => finishSession(c.targetMin);
+    return;
+  }
+  // Todas as séries feitas, apenas a bike prescrita não foi iniciada no timer
+  openModal(`<h3 class="text-xl font-bold mb-2">🚴 E a Bike de hoje?</h3>
+    <p class="text-zinc-400 mb-4">Prescrição: <b class="text-white">${c.targetMin} min de ${esc(c.type)}</b> (${esc(c.intensity)}). Deseja registrar no relatório?</p>
+    <div class="space-y-2">
+      <button id="yesBikeDone" class="btn w-full py-3.5 rounded-xl bg-lime-400 text-black font-extrabold">✓ Fiz os ${c.targetMin} min — Finalizar</button>
+      <div class="grid grid-cols-2 gap-2">
+        <button class="btn py-3 rounded-xl bg-zinc-800 font-bold" onclick="closeModal()">Voltar / Iniciar timer</button>
+        <button id="noBikeDone" class="btn py-3 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-300 font-bold">Pulei a Bike hoje</button>
+      </div>
+    </div>`);
+  $('yesBikeDone').onclick = () => finishSession(c.targetMin);
+  $('noBikeDone').onclick = () => finishSession(0);
 }
 
-function finishSession() {
+function finishSession(cardioOverrideMin) {
   const end = Date.now();
+  const c = ensureSessionCardio();
+  const timerSec = bikeElapsedSec(c);
+  let cardioMin = 0;
+  if (typeof cardioOverrideMin === 'number') cardioMin = Math.max(0, Math.round(cardioOverrideMin));
+  else if (c && c.enabled) {
+    if (c.done) cardioMin = c.doneMin || c.targetMin;
+    else if (timerSec >= 30) cardioMin = Math.max(1, Math.round(timerSec / 60));
+  }
   const totalSets = session.exercises.reduce((n, e) => n + validSets(e).length, 0);
   const exercises = session.exercises
     .map(e => ({ name: e.name, sets: e.sets.filter(s => s.done && !s.warm).map(s => ({ w: s.w, r: s.r })) }))
     .filter(e => e.sets.length);
   const volume = exercises.reduce((v, e) => v + e.sets.reduce((a, s) => a + s.w * s.r, 0), 0);
-  const entry = { id: uid(), day: session.day, title: session.title || dayTitle(session.day), plan: session.plan || planDays(), start: session.start, end, duration: end - session.start, volume, exercises };
+  const duration = end - session.start;
+  const entry = {
+    id: uid(), day: session.day, title: session.title || dayTitle(session.day), plan: session.plan || planDays(),
+    start: session.start, end, duration, volume, exercises,
+    ...(cardioMin > 0 && c ? { cardio: { type: c.type, minutes: cardioMin, timerMs: Math.min(duration, timerSec * 1000), intensity: c.intensity } } : {})
+  };
   const prevHistory = state.history.slice(); // histórico ANTES desta sessão (base de PRs e comparativo)
-  if (exercises.length) { state.history.push(entry); histAsc(); save(); }
-  session = null; saveSession(); stopRest(); releaseWake();
-  renderTreino(); tick();
+  const finishedDay = session.day;
+  if (exercises.length || cardioMin > 0) { state.history.push(entry); histAsc(); save(); }
+  session = null; delete cardioDraft[finishedDay]; bikeFlashUntil = 0;
+  saveSession(); stopRest(); releaseWake();
+  renderTreino(); renderBike(); tick();
 
-  if (!exercises.length) {
+  if (!exercises.length && !cardioMin) {
     return openModal(`<h3 class="text-xl font-bold mb-2">Sessão encerrada</h3>
-      <p class="text-zinc-400 mb-4">Nenhuma série concluída; nada foi salvo.</p>
+      <p class="text-zinc-400 mb-4">Nenhuma série nem cardio concluídos; nada foi salvo.</p>
       <button class="btn w-full py-3 rounded-xl bg-lime-400 text-black font-extrabold" onclick="closeModal()">Fechar</button>`);
   }
   renderReportModal(buildReport(entry, prevHistory, totalSets));
@@ -388,16 +657,30 @@ function hud() {
   $('timer').classList.toggle('hidden', on); // o cronômetro passa a viver no HUD
   if (!on) return;
   $('hudTime').textContent = fmtShort(Date.now() - session.start);
-  const i = currentExIdx(), e = session.exercises[i];
-  const done = validSets(e).filter(s => s.done).length;
-  $('hudExName').textContent = e.name;
-  $('hudExSets').textContent = `Exercício ${i + 1}/${session.exercises.length} · ${done}/${validSets(e).length} séries`;
+  const c = ensureSessionCardio();
+  const pendingIdx = session.exercises.findIndex(e => e.sets.some(s => !s.warm && !s.done));
+  if (pendingIdx < 0 && c && c.enabled) {
+    $('hudExName').textContent = '🚴 ' + c.type;
+    $('hudExSets').textContent = c.done ? `${c.doneMin} min concluídos ✓` : `${c.timing} · ${c.targetMin} min (${c.intensity})`;
+    $('hudEx').dataset.target = 'cardio';
+  } else {
+    const i = currentExIdx(), e = session.exercises[i];
+    const done = validSets(e).filter(s => s.done).length;
+    $('hudExName').textContent = e.name;
+    $('hudExSets').textContent = `Exercício ${i + 1}/${session.exercises.length} · ${done}/${validSets(e).length} séries`;
+    $('hudEx').dataset.target = 'ex';
+  }
+  const ccTime = $('cardioCardTime');
+  if (ccTime && c && c.running) {
+    const rem = bikeRemSec(c);
+    ccTime.textContent = String(Math.floor(rem / 60)).padStart(2, '0') + ':' + String(rem % 60).padStart(2, '0');
+  }
   updateWakeUI();
 }
 $('hudEx').onclick = () => {
   if (!session) return;
   showTab('treino');
-  const card = $('ex-card-' + currentExIdx());
+  const card = $('hudEx').dataset.target === 'cardio' ? $('cardioBox') : $('ex-card-' + currentExIdx());
   if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
 
@@ -436,7 +719,7 @@ $('hudWake').onclick = () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (session) requestWake(); // o sistema libera o lock ao sair do app; reativa ao voltar
-  renderRest(); tick();
+  renderRest(); renderBike(); tick();
 });
 
 /* ================= NOTIFICAÇÕES ================= */
@@ -606,6 +889,6 @@ window.addEventListener('offline', () => setStatus('Offline'));
 /* ================= INIT ================= */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
 setStatus(navigator.onLine ? 'Online' : 'Offline');
-renderTreino(); tick(); showTab('treino');
+renderTreino(); renderBike(); tick(); showTab('treino');
 if (session) requestWake();
 if (state.settings.token && state.settings.gistId && !session) sync(); // puxa dados ao abrir
