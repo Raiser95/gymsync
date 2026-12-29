@@ -14,6 +14,7 @@ function load() {
     if (d && d.routine) {
       d.history = d.history || [];
       d.settings = d.settings || { token: '', gistId: '' };
+      d.exerciseUnits = d.exerciseUnits || {};
       // Migração: ficha antiga -> nova ficha padrão (histórico e ajustes são preservados)
       if ((d.routineVersion || 1) < ROUTINE_VERSION) {
         d.routine = defaultRoutine();
@@ -24,7 +25,7 @@ function load() {
       return d;
     }
   } catch (e) { }
-  return { routine: defaultRoutine(), routineVersion: ROUTINE_VERSION, history: [], settings: { token: '', gistId: '' }, updatedAt: 0 };
+  return { routine: defaultRoutine(), routineVersion: ROUTINE_VERSION, history: [], settings: { token: '', gistId: '' }, exerciseUnits: {}, updatedAt: 0 };
 }
 function save(touch = true) {
   if (touch) state.updatedAt = Date.now();
@@ -228,19 +229,85 @@ $('bikePlus5').onclick = () => { if (session) setCardioMinutes(session.day, ensu
 $('bikeToggle').onclick = () => { if (!session) return; ensureSessionCardio().running ? pauseBike() : startBike(); };
 $('bikeDoneBtn').onclick = () => completeBike();
 
+/** Preferência de unidade por exercício ('kg' vs 'plates' + peso por placa em kg). */
+const DEFAULT_PLATE_KG = 5;
+function unitCfg(name) {
+  state.exerciseUnits = state.exerciseUnits || {};
+  const u = state.exerciseUnits[name];
+  return {
+    unitMode: u?.unitMode === 'plates' ? 'plates' : 'kg',
+    plateWeightKg: u?.plateWeightKg > 0 ? u.plateWeightKg : DEFAULT_PLATE_KG
+  };
+}
+const isPlates = name => unitCfg(name).unitMode === 'plates';
+const plateKgOf = name => unitCfg(name).plateWeightKg;
+const kgToPlates = (kg, pw) => (kg > 0 && pw > 0 ? Math.max(1, Math.round(kg / pw)) : 0);
+
+function setUnitMode(name, mode) {
+  const next = mode === 'plates' ? 'plates' : 'kg';
+  const cur = unitCfg(name);
+  if (cur.unitMode === next) return;
+  state.exerciseUnits[name] = { unitMode: next, plateWeightKg: cur.plateWeightKg, updatedAt: Date.now() };
+  save(false);
+  // Se o exercício estiver na sessão ativa, converte as séries na hora
+  if (session) {
+    const pw = cur.plateWeightKg;
+    session.exercises.filter(e => e.name === name).forEach(e => {
+      e.sets.forEach(s => {
+        if (next === 'plates') {
+          s.p = kgToPlates(s.w, pw);
+          s.w = +(s.p * pw).toFixed(2);
+        } else {
+          if (typeof s.p === 'number') s.w = +(s.p * pw).toFixed(2);
+          delete s.p;
+        }
+      });
+    });
+    saveSession();
+  }
+  renderTreino();
+}
+
+function setPlateWeight(name, newKg) {
+  const kg = Math.max(0.5, Math.min(250, +(parseFloat(String(newKg).replace(',', '.')) || DEFAULT_PLATE_KG).toFixed(2)));
+  const cur = unitCfg(name);
+  state.exerciseUnits[name] = { unitMode: cur.unitMode, plateWeightKg: kg, updatedAt: Date.now() };
+  save(false);
+  // Mantém o nº da placa na sessão ativa e atualiza o equivalente em kg
+  if (session && cur.unitMode === 'plates') {
+    session.exercises.filter(e => e.name === name).forEach(e => {
+      e.sets.forEach(s => {
+        const p = typeof s.p === 'number' ? s.p : kgToPlates(s.w, cur.plateWeightKg);
+        s.p = p;
+        s.w = +(p * kg).toFixed(2);
+      });
+    });
+    saveSession();
+  }
+  renderTreino();
+}
+
 /** Última sessão que contém o exercício -> melhor série (maior carga). */
 function lastRecord(name) {
   for (let i = state.history.length - 1; i >= 0; i--) {
     const h = state.history[i];
     const e = h.exercises.find(x => x.name === name);
     if (e) {
-      const done = e.sets.filter(s => s.w > 0 || s.r > 0);
+      const done = e.sets.filter(s => s.w > 0 || s.r > 0 || (s.p || 0) > 0);
       if (!done.length) continue;
       const best = done.reduce((a, b) => (b.w > a.w || (b.w === a.w && b.r > a.r)) ? b : a);
-      return { w: best.w, r: best.r, sets: done };
+      return { w: best.w, r: best.r, p: best.p, sets: done };
     }
   }
   return null;
+}
+function fmtLastBadge(name, last) {
+  if (!last) return 'Sem registro';
+  if (isPlates(name)) {
+    const pl = typeof last.p === 'number' && last.p > 0 ? last.p : kgToPlates(last.w, plateKgOf(name));
+    return `Último: Placa ${pl} x ${last.r} reps`;
+  }
+  return `Último: ${fmtNum(last.w)}kg x ${last.r} reps`;
 }
 const sortedHistory = () => [...state.history].sort((a, b) => a.start - b.start);
 function histAsc() { state.history.sort((a, b) => a.start - b.start); }
@@ -249,11 +316,25 @@ function histAsc() { state.history.sort((a, b) => a.start - b.start); }
 // Séries de aquecimento nunca vão para o histórico, volume ou PRs.
 function makeSets(name, count, warmup) {
   const last = lastRecord(name);
+  const plates = isPlates(name);
+  const pw = plateKgOf(name);
   const sets = Array.from({ length: count }, (_, i) => {
     const ls = last && (last.sets[i] || last.sets[last.sets.length - 1]);
+    if (plates) {
+      const p = ls ? (typeof ls.p === 'number' && ls.p > 0 ? ls.p : kgToPlates(ls.w, pw)) : 0;
+      return { w: +(p * pw).toFixed(2), p, r: ls ? ls.r : 0, done: false };
+    }
     return { w: ls ? ls.w : 0, r: ls ? ls.r : 0, done: false };
   });
-  if (warmup) sets.unshift({ w: last ? Math.round(last.w * 0.5 / 2.5) * 2.5 : 0, r: 10, done: false, warm: true });
+  if (warmup) {
+    if (plates) {
+      const bestP = last ? (typeof last.p === 'number' && last.p > 0 ? last.p : kgToPlates(last.w, pw)) : 0;
+      const wp = bestP > 0 ? Math.max(1, Math.round(bestP * 0.5)) : 0;
+      sets.unshift({ w: +(wp * pw).toFixed(2), p: wp, r: 10, done: false, warm: true });
+    } else {
+      sets.unshift({ w: last ? Math.round(last.w * 0.5 / 2.5) * 2.5 : 0, r: 10, done: false, warm: true });
+    }
+  }
   return sets;
 }
 const validSets = e => e.sets.filter(s => !s.warm);
@@ -310,24 +391,51 @@ function renderTreino() {
   $('exercises').innerHTML = list.map((e, ei) => {
     const base = day.exercises.find(x => x.id === e.baseId);
     const last = lastRecord(e.name);
-    const badge = last ? `Último: ${fmtNum(last.w)}kg x ${last.r} reps` : 'Sem registro';
+    const badge = fmtLastBadge(e.name, last);
     const swapped = active && base && base.name !== e.name;
+    const plates = isPlates(e.name);
+    const pw = plateKgOf(e.name);
+    const lockedOther = !!session && !active;
     const sets = active ? e.sets : makeSets(e.name, e.target, e.warmup);
+    if (active && plates) {
+      sets.forEach(s => { if (typeof s.p !== 'number') { s.p = kgToPlates(s.w, pw); s.w = +(s.p * pw).toFixed(2); } });
+    }
     const rTxt = restTextOf(e, base);
     return `<div id="ex-card-${ei}" class="scroll-mt-40 bg-zinc-900 border border-zinc-800 rounded-2xl p-3">
       <div class="flex justify-between items-start gap-2">
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1">
           <div class="flex items-start gap-2">
             <h3 class="font-bold text-base leading-tight">${esc(e.name)}</h3>
             <button data-info="${ei}" aria-label="Como fazer" title="Como fazer" class="btn shrink-0 w-7 h-7 -mt-0.5 rounded-full border border-zinc-600 text-zinc-300 text-sm font-bold leading-none">ⓘ</button>
           </div>
           <p class="text-sm text-zinc-300 mt-0.5">${(e.warmup || sets[0]?.warm) ? '<span class="text-amber-400">Aquec. + </span>' : ''}${e.target}x ${esc(e.reps)}${rTxt ? ` <span class="text-zinc-500">• Descanso: ${esc(rTxt)}</span>` : ''}${swapped ? ` <span class="text-amber-400">• substituiu ${esc(base.name)}</span>` : ''}</p>
-          <span class="inline-block mt-1 text-xs font-bold px-2 py-1 rounded-full bg-zinc-800 ${last ? 'text-lime-300' : 'text-zinc-400'}">${badge}</span>
+          <div class="mt-1.5 flex items-center gap-2 flex-wrap">
+            <span class="inline-block text-xs font-bold px-2 py-1 rounded-full bg-zinc-800 ${last ? 'text-lime-300' : 'text-zinc-400'}">${badge}</span>
+            <div class="inline-flex rounded-lg border border-zinc-700 overflow-hidden text-xs font-bold" role="group" aria-label="Unidade de carga">
+              <button ${lockedOther ? 'disabled' : ''} data-unit="kg" data-e="${ei}" class="btn px-2.5 py-1 ${!plates ? 'bg-lime-400 text-black' : 'bg-zinc-950 text-zinc-400'}">kg</button>
+              <button ${lockedOther ? 'disabled' : ''} data-unit="plates" data-e="${ei}" class="btn px-2.5 py-1 ${plates ? 'bg-amber-400 text-black' : 'bg-zinc-950 text-zinc-400'}">Placas</button>
+            </div>
+          </div>
         </div>
         ${active ? `<button data-swap="${ei}" class="btn shrink-0 text-sm font-bold px-3 py-2 rounded-lg border border-amber-400 text-amber-400">Substituir</button>` : ''}
       </div>
-      <div class="mt-3 space-y-2">
-        ${sets.map((s, si) => setRow(ei, si, s, active, sets)).join('')}
+      ${plates ? `<div class="mt-2 flex items-center justify-between gap-2 bg-black/50 border border-zinc-800 rounded-xl px-2.5 py-1.5">
+        <span class="text-xs text-zinc-400 font-semibold">Peso por placa <span class="text-zinc-500">(p/ volume e PR)</span></span>
+        <div class="flex items-center gap-1">
+          <button ${lockedOther ? 'disabled' : ''} data-pwstep="-1" data-e="${ei}" class="btn w-7 h-7 rounded-md bg-zinc-800 text-sm font-extrabold">−</button>
+          <input ${lockedOther ? 'disabled' : ''} data-pwin="1" data-e="${ei}" type="number" inputmode="decimal" min="0.5" max="250" step="0.5" value="${pw}" class="w-12 h-7 text-center text-xs font-extrabold bg-zinc-950 border border-zinc-700 rounded-md text-amber-300">
+          <span class="text-xs text-zinc-400 font-bold">kg</span>
+          <button ${lockedOther ? 'disabled' : ''} data-pwstep="1" data-e="${ei}" class="btn w-7 h-7 rounded-md bg-zinc-800 text-sm font-extrabold">+</button>
+        </div>
+      </div>
+      <div class="mt-2 flex items-center text-[11px] font-bold uppercase tracking-wide text-zinc-500 px-2">
+        <span class="w-6 text-center">#</span>
+        <span class="flex-1 text-center text-amber-400/90">Nº da Placa</span>
+        <span class="flex-1 text-center">Repetições</span>
+        <span class="w-8 text-center">✓</span>
+      </div>` : ''}
+      <div class="${plates ? 'mt-1' : 'mt-3'} space-y-2">
+        ${sets.map((s, si) => setRow(ei, si, s, active, sets, plates, pw)).join('')}
       </div>
     </div>`;
   }).join('');
@@ -412,15 +520,19 @@ function renderCardioCard(c, active) {
   </div>`;
 }
 
-function setRow(ei, si, s, active, sets) {
+function setRow(ei, si, s, active, sets, plates = false, pw = DEFAULT_PLATE_KG) {
   const label = s.warm ? 'Aq' : sets.slice(0, si).filter(x => !x.warm).length + 1;
   const d = active ? '' : 'disabled';
-  const stepBtn = (kind, dir, label) => `<button ${d} data-step="${kind}" data-dir="${dir}" data-e="${ei}" data-s="${si}" class="btn w-11 h-12 rounded-lg bg-zinc-800 text-2xl font-bold">${label}</button>`;
-  const inp = (kind, val, step) => `<input ${d} data-in="${kind}" data-e="${ei}" data-s="${si}" type="number" inputmode="decimal" min="0" step="${step}" value="${val || ''}" placeholder="0" class="w-full min-w-0 h-12 text-center text-lg font-bold bg-black border border-zinc-700 rounded-lg">`;
+  const stepBtn = (kind, dir, lbl) => `<button ${d} data-step="${kind}" data-dir="${dir}" data-e="${ei}" data-s="${si}" class="btn w-11 h-12 rounded-lg bg-zinc-800 text-2xl font-bold">${lbl}</button>`;
+  const inp = (kind, val, step, mode = 'decimal', extraCls = '') => `<input ${d} data-in="${kind}" data-e="${ei}" data-s="${si}" type="number" inputmode="${mode}" min="0" step="${step}" value="${val || ''}" placeholder="0" class="w-full min-w-0 h-12 text-center text-lg font-bold bg-black border border-zinc-700 rounded-lg ${extraCls}">`;
+  const pVal = plates ? (typeof s.p === 'number' ? s.p : kgToPlates(s.w, pw)) : 0;
+  const loadCtrl = plates
+    ? `${stepBtn('w', -1, '−')}${inp('w', pVal, 1, 'numeric', 'text-amber-300 border-amber-500/40')}${stepBtn('w', 1, '+')}<span class="text-xs font-bold text-amber-400" title="Placa ${pVal || 0}">pl</span>`
+    : `${stepBtn('w', -1, '−')}${inp('w', s.w, 0.5)}${stepBtn('w', 1, '+')}<span class="text-xs text-zinc-500">kg</span>`;
   return `<div class="flex items-center gap-1.5 p-1.5 rounded-xl border ${s.warm ? 'border-dashed border-amber-500/60' : 'border-zinc-800'} ${s.done ? 'set-done' : ''}">
     <span class="w-6 text-center text-sm font-extrabold ${s.warm ? 'text-amber-400' : 'text-zinc-400'}" ${s.warm ? 'title="Aquecimento (não conta no volume/PR)"' : ''}>${label}</span>
-    <div class="flex items-center flex-1 gap-1 min-w-0">${stepBtn('w', -1, '−')}${inp('w', s.w, 0.5)}${stepBtn('w', 1, '+')}<span class="text-xs text-zinc-500">kg</span></div>
-    <div class="flex items-center flex-1 gap-1 min-w-0">${stepBtn('r', -1, '−')}${inp('r', s.r, 1)}${stepBtn('r', 1, '+')}</div>
+    <div class="flex items-center flex-1 gap-1 min-w-0">${loadCtrl}</div>
+    <div class="flex items-center flex-1 gap-1 min-w-0">${stepBtn('r', -1, '−')}${inp('r', s.r, 1, 'numeric')}${stepBtn('r', 1, '+')}</div>
     <input ${d} data-done="1" data-e="${ei}" data-s="${si}" type="checkbox" ${s.done ? 'checked' : ''} class="w-8 h-8 accent-lime-400 shrink-0">
   </div>`;
 }
@@ -457,20 +569,52 @@ $('cardioBox').addEventListener('change', e => {
 $('exercises').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.info !== undefined) return openInfo(+b.dataset.info);
+  if (b.dataset.unit !== undefined) {
+    const it = viewList[+b.dataset.e]; if (it) setUnitMode(it.name, b.dataset.unit);
+    return;
+  }
+  if (b.dataset.pwstep !== undefined) {
+    const it = viewList[+b.dataset.e];
+    if (it) setPlateWeight(it.name, plateKgOf(it.name) + (+b.dataset.pwstep));
+    return;
+  }
   if (!session) return;
   if (b.dataset.swap !== undefined) return openSwap(+b.dataset.swap);
   if (b.dataset.step) {
     session.lastIdx = +b.dataset.e;
-    const s = session.exercises[+b.dataset.e].sets[+b.dataset.s];
+    const ex = session.exercises[+b.dataset.e];
+    const s = ex.sets[+b.dataset.s];
     const k = b.dataset.step, dir = +b.dataset.dir;
-    s[k] = Math.max(0, +((s[k] || 0) + dir * (k === 'w' ? 2.5 : 1)).toFixed(2));
+    if (k === 'w' && isPlates(ex.name)) {
+      const pw = plateKgOf(ex.name);
+      const curP = typeof s.p === 'number' ? s.p : kgToPlates(s.w, pw);
+      s.p = Math.max(0, Math.round(curP + dir));
+      s.w = +(s.p * pw).toFixed(2);
+    } else {
+      s[k] = Math.max(0, +((s[k] || 0) + dir * (k === 'w' ? 2.5 : 1)).toFixed(2));
+    }
     saveSession(); renderTreino();
   }
 });
 $('exercises').addEventListener('change', e => {
-  const t = e.target; if (!session) return;
-  const s = session.exercises[+t.dataset.e]?.sets[+t.dataset.s]; if (!s) return;
-  if (t.dataset.in) s[t.dataset.in] = Math.max(0, parseFloat(String(t.value).replace(',', '.')) || 0);
+  const t = e.target;
+  if (t.dataset.pwin) {
+    const it = viewList[+t.dataset.e];
+    if (it) setPlateWeight(it.name, t.value);
+    return;
+  }
+  if (!session) return;
+  const ex = session.exercises[+t.dataset.e];
+  const s = ex?.sets[+t.dataset.s]; if (!s) return;
+  if (t.dataset.in) {
+    const val = Math.max(0, parseFloat(String(t.value).replace(',', '.')) || 0);
+    if (t.dataset.in === 'w' && isPlates(ex.name)) {
+      s.p = Math.round(val);
+      s.w = +(s.p * plateKgOf(ex.name)).toFixed(2);
+    } else {
+      s[t.dataset.in] = val;
+    }
+  }
   session.lastIdx = +t.dataset.e;
   if (t.dataset.done) {
     s.done = t.checked;
@@ -537,10 +681,13 @@ function openSwap(ei) {
     <p class="text-sm text-zinc-400 mb-3">Atual: ${esc(e.name)} (vale só para esta sessão)</p>
     <div class="space-y-2 mb-3">${opts.map((o, i) => {
     const l = lastRecord(o);
+    const lTxt = l ? (isPlates(o)
+      ? `Placa ${(typeof l.p === 'number' && l.p > 0 ? l.p : kgToPlates(l.w, plateKgOf(o)))} x ${l.r}`
+      : `${fmtNum(l.w)}kg x ${l.r}`) : '';
     return `<label class="flex items-center gap-3 p-3 rounded-xl border border-zinc-700 bg-zinc-900">
         <input type="radio" name="alt" value="${esc(o)}" ${i === 0 ? 'checked' : ''} class="accent-lime-400 w-5 h-5">
         <span class="flex-1 font-semibold">${esc(o)}</span>
-        <span class="text-xs text-zinc-400">${l ? fmtNum(l.w) + 'kg x ' + l.r : ''}</span></label>`;
+        <span class="text-xs text-zinc-400">${lTxt}</span></label>`;
   }).join('')}
       <label class="flex items-center gap-3 p-3 rounded-xl border border-zinc-700 bg-zinc-900">
         <input type="radio" name="alt" value="__custom" class="accent-lime-400 w-5 h-5">
@@ -604,7 +751,19 @@ function finishSession(cardioOverrideMin) {
   }
   const totalSets = session.exercises.reduce((n, e) => n + validSets(e).length, 0);
   const exercises = session.exercises
-    .map(e => ({ name: e.name, sets: e.sets.filter(s => s.done && !s.warm).map(s => ({ w: s.w, r: s.r })) }))
+    .map(e => {
+      const pl = isPlates(e.name), pw = plateKgOf(e.name);
+      return {
+        name: e.name,
+        sets: e.sets.filter(s => s.done && !s.warm).map(s => {
+          if (pl) {
+            const p = Math.max(0, Math.round(typeof s.p === 'number' ? s.p : kgToPlates(s.w, pw)));
+            return { w: +(p * pw).toFixed(2), r: s.r, ...(p > 0 ? { p } : {}) };
+          }
+          return { w: s.w, r: s.r };
+        })
+      };
+    })
     .filter(e => e.sets.length);
   const volume = exercises.reduce((v, e) => v + e.sets.reduce((a, s) => a + s.w * s.r, 0), 0);
   const duration = end - session.start;
@@ -797,6 +956,21 @@ function mergeData(remote) {
   if ((remote.daysPerWeekAt || 0) > (state.settings.daysPerWeekAt || 0) && (remote.daysPerWeek === 3 || remote.daysPerWeek === 4)) {
     state.settings.daysPerWeek = remote.daysPerWeek; state.settings.daysPerWeekAt = remote.daysPerWeekAt;
   }
+  // preferências de unidade por exercício (kg vs Placas + peso/placa): vence o mais recente por exercício
+  if (remote.exerciseUnits && typeof remote.exerciseUnits === 'object') {
+    state.exerciseUnits = state.exerciseUnits || {};
+    Object.entries(remote.exerciseUnits).forEach(([k, v]) => {
+      if (!v || typeof v !== 'object') return;
+      const cur = state.exerciseUnits[k];
+      if (!cur || (v.updatedAt || 0) > (cur.updatedAt || 0)) {
+        state.exerciseUnits[k] = {
+          unitMode: v.unitMode === 'plates' ? 'plates' : 'kg',
+          plateWeightKg: v.plateWeightKg > 0 ? v.plateWeightKg : DEFAULT_PLATE_KG,
+          updatedAt: v.updatedAt || 0
+        };
+      }
+    });
+  }
   // só adota a rotina remota se for tão nova quanto a ficha local (evita reverter a ficha atualizada)
   if ((remote.routineVersion || 1) >= (state.routineVersion || 1) && (remote.updatedAt || 0) > (state.updatedAt || 0) && remote.routine) {
     state.routine = remote.routine; state.routineVersion = remote.routineVersion || 1;
@@ -829,7 +1003,7 @@ async function sync() {
       }
     }
     save(false);
-    const body = { history: state.history, routine: state.routine, routineVersion: state.routineVersion, updatedAt: state.updatedAt, bodyWeight: state.settings.bodyWeight || null, bodyWeightAt: state.settings.bodyWeightAt || 0, daysPerWeek: state.settings.daysPerWeek || null, daysPerWeekAt: state.settings.daysPerWeekAt || 0 };
+    const body = { history: state.history, routine: state.routine, routineVersion: state.routineVersion, updatedAt: state.updatedAt, bodyWeight: state.settings.bodyWeight || null, bodyWeightAt: state.settings.bodyWeightAt || 0, daysPerWeek: state.settings.daysPerWeek || null, daysPerWeekAt: state.settings.daysPerWeekAt || 0, exerciseUnits: state.exerciseUnits || {} };
     const files = { [GIST_FILE]: { content: JSON.stringify(body) } };
     if (state.settings.gistId) await gh('/gists/' + state.settings.gistId, { method: 'PATCH', body: JSON.stringify({ files }) });
     else {

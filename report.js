@@ -68,6 +68,8 @@ const cmpText = r => r.cmp.first ? 'Primeira sessão registrada'
 const cmpColor = r => r.cmp.first ? 'text-zinc-400' : r.cmp.diff > 0 ? 'text-lime-400' : r.cmp.diff < 0 ? 'text-red-400' : 'text-zinc-300';
 const prLabel = p => p.type === 'load' ? `Maior carga: ${fmtNum(p.value)} kg` : `Maior 1RM est.: ${fmtNum(Math.round(p.value * 10) / 10)} kg`;
 
+const bestSetText = e => e.p > 0 ? `Placa ${e.p} (${fmtNum(e.w)}kg) × ${e.r}` : `${fmtNum(e.w)}kg × ${e.r}`;
+
 /* ---------- Modal ---------- */
 let lastReport = null;
 function renderReportModal(r) {
@@ -95,7 +97,7 @@ function renderReportModal(r) {
       <span class="text-xs font-bold rounded-full px-2.5 py-1 ${p.type === 'load' ? 'bg-amber-400 text-black' : 'bg-lime-400 text-black'}">${p.type === 'load' ? '🏋️' : '⚡'} ${esc(p.name)} — ${prLabel(p)}</span>`).join('')
       : '<span class="text-sm text-zinc-500">Nenhum recorde desta vez.</span>'}</div>
     <p class="text-xs font-extrabold uppercase tracking-wide text-zinc-400 mb-1">Melhor série por exercício</p>
-    <ul class="text-sm space-y-1 mb-3">${r.exercises.length ? r.exercises.map(e => `<li class="flex justify-between gap-3 border-b border-zinc-900 pb-1"><span class="truncate">${esc(e.name)}</span><span class="font-bold shrink-0">${fmtNum(e.w)}kg × ${e.r}</span></li>`).join('') : '<li class="text-zinc-500">Sessão exclusiva de cardio.</li>'}</ul>
+    <ul class="text-sm space-y-1 mb-3">${r.exercises.length ? r.exercises.map(e => `<li class="flex justify-between gap-3 border-b border-zinc-900 pb-1"><span class="truncate">${esc(e.name)}</span><span class="font-bold shrink-0">${bestSetText(e)}</span></li>`).join('') : '<li class="text-zinc-500">Sessão exclusiva de cardio.</li>'}</ul>
     <p id="finishSync" class="text-xs text-zinc-400 mb-2"></p>
     <div class="sticky -bottom-5 -mx-5 px-5 py-3 bg-zinc-950 border-t border-zinc-800 space-y-2">
       <div class="grid grid-cols-2 gap-2">
@@ -140,7 +142,7 @@ function reportText(r) {
   if (r.prs.length) { L.push('', '🏆 *Recordes*'); r.prs.forEach(p => L.push(`• ${p.name} — ${prLabel(p)}`)); }
   if (r.exercises.length) {
     L.push('', '💪 *Exercícios (melhor série)*');
-    r.exercises.forEach(e => L.push(`• ${e.name} — ${fmtNum(e.w)}kg × ${e.r}`));
+    r.exercises.forEach(e => L.push(`• ${e.name} — ${bestSetText(e)}`));
   }
   return L.join('\n');
 }
